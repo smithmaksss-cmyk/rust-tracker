@@ -1,7 +1,8 @@
 // Трекер игроков Rust: поиск и профили игроков, данные для сайта, проверка по расписанию.
-import { type Args, Bad, failed, guard, newToken, num, passHash, same, saveSetting, setPassword, setting, sha, sql, str } from "./core.ts";
+import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, saveSetting, setPassword, setting, sha, sql, str } from "./core.ts";
 import { deepCheck } from "./deep.ts";
-import { checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
+import { type Happened, note, presence as presenceEvents, sendToTelegram } from "./events.ts";
+import { banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
 const GAP_MS = 7 * 60_000; // проверки идут раз в 2 минуты; короткий пропуск сеанс не рвёт
@@ -27,18 +28,19 @@ async function poll(manual: boolean) {
     } catch (e) { problems.add((e as Error).message); }
   }
 
-  const players = await sql`select id, steam_id, nick, avatar from tracker.players`;
+  const players = await sql`select id, steam_id, nick, avatar, notify, told, bans from tracker.players`;
   let steam = new Map<string, Steam>();
   if (players.length) { try { steam = await steamInfo(players.map((p) => p.steam_id), key, problems); } catch (e) { problems.add((e as Error).message); } }
 
   let inRust = 0, withAddr = 0;
+  const happened: Happened[] = [];
   await each([...players], 4, async (p) => {
     const st = steam.get(p.steam_id);
     if (!st) return; // Steam не ответил про игрока: ничего не меняем, сайт покажет, что данные старые
     const nick = str(st.nick, 64) || p.nick;
     await sql`insert into tracker.nicks (player_id, nick, first, last) values (${p.id}, ${nick}, ${now}, ${now}) on conflict (player_id, nick) do update set last = excluded.last`;
     let state = stateOf(st);
-    let presence = "", session: number | null = null;
+    let presence = "", session: Awaited<ReturnType<typeof keepSession>> | null = null;
     if (state === "rust") {
       inRust++;
       presence = await presenceOf(p.steam_id);
@@ -46,8 +48,20 @@ async function poll(manual: boolean) {
       if (presence === "Main menu" && !st.addr) state = "menu";
       else session = await keepSession(p.id, st.addr, presence, servers as unknown as Args[], key, now);
     }
-    await sql`update tracker.players set nick = ${nick}, avatar = ${st.avatar || p.avatar}, is_public = ${st.isPublic}, state = ${state}, presence = ${presence}, session_id = ${session}, checked = ${now} where id = ${p.id}`;
+    await sql`update tracker.players set nick = ${nick}, avatar = ${st.avatar || p.avatar}, is_public = ${st.isPublic}, state = ${state}, presence = ${presence}, session_id = ${session?.id ?? null}, checked = ${now} where id = ${p.id}`;
+    happened.push(...await presenceEvents({ id: p.id, nick: p.nick, notify: p.notify, told: p.told }, nick, session, now, GAP_MS));
   });
+  if (key && players.length && Date.now() - Date.parse((await setting("bans_at")) ?? "0") > 60 * 60_000) {
+    const bans = await banCounts(players.map((p) => p.steam_id), key);
+    for (const p of players) {
+      const n = bans.get(p.steam_id);
+      if (n === undefined || n === p.bans) continue;
+      if (p.bans !== null && n > p.bans) happened.push(await note({ id: p.id, nick: p.nick, notify: p.notify, told: p.told }, "ban", String(n), String(p.bans), now));
+      await sql`update tracker.players set bans = ${n} where id = ${p.id}`;
+    }
+    await saveSetting("bans_at", now.toISOString());
+  }
+  await sendToTelegram(happened.filter((e) => e.notify));
   if (key && players.length) { try { await deepCheck(key, steam, now); } catch (e) { console.error(e); problems.add("Не удалось обновить статистику"); } }
   if (key && inRust) {
     const [a, b] = ((await setting("addr_stats")) ?? "0:0").split(":").map(Number);
@@ -57,6 +71,8 @@ async function poll(manual: boolean) {
   await saveSetting("last_poll", now.toISOString());
   await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;
   await sql`delete from tracker.profiles where at < now() - interval '7 days'`;
+  await sql`delete from tracker.events where at < now() - interval '60 days'`;
+  await sql`delete from tracker.shares where expires < now()`;
 }
 
 const stateOf = (st: Pick<Steam, "game" | "online" | "isPublic">) => (st.game === RUST ? "rust" : st.game ? "other" : st.online ? "online" : st.isPublic ? "offline" : "hidden");
@@ -64,7 +80,7 @@ async function rememberNicks(playerId: number, list: { nick: string; at: string 
   for (const n of list) await sql`insert into tracker.nicks (player_id, nick, first, last) values (${playerId}, ${n.nick}, ${n.at}, ${n.at}) on conflict (player_id, nick) do update set first = least(tracker.nicks.first, excluded.first)`;
 }
 
-async function keepSession(playerId: number, addr: string, presence: string, servers: Args[], key: string | undefined, now: Date): Promise<number> {
+async function keepSession(playerId: number, addr: string, presence: string, servers: Args[], key: string | undefined, now: Date): Promise<{ id: string; place: string; label: string }> {
   const [prev] = await sql`select * from tracker.sessions where player_id = ${playerId} order by last desc, id desc limit 1`;
   const fresh = prev && now.getTime() - prev.last.getTime() <= GAP_MS;
   let place = "rust", label = "";
@@ -77,9 +93,10 @@ async function keepSession(playerId: number, addr: string, presence: string, ser
   // Адрес может пропасть на одну проверку: если человек никуда не подключается, это тот же сеанс
   if (fresh && prev.place !== "hours" && (prev.place === place || (!addr && !presence.startsWith("Connecting")))) {
     await sql`update tracker.sessions set last = ${now} ${addr && label ? sql`, label = ${label}` : sql``} where id = ${prev.id}`;
-    return prev.id;
+    return { id: prev.id, place: prev.place, label: addr && label ? label : prev.label };
   }
-  return (await sql`insert into tracker.sessions (player_id, place, label, start, last) values (${playerId}, ${place}, ${label}, ${now}, ${now}) returning id`)[0].id;
+  const [added] = await sql`insert into tracker.sessions (player_id, place, label, start, last) values (${playerId}, ${place}, ${label}, ${now}, ${now}) returning id`;
+  return { id: added.id, place, label };
 }
 // Понятные названия для набора адресов; за один раз спрашиваем у Steam не больше 12 новых
 async function labels(addrs: string[], key?: string) {
@@ -103,6 +120,60 @@ const one = async (id: unknown) => {
   if (!p) throw new Bad("Игрок не найден", 404);
   return p;
 };
+
+async function profileOf(id: string) {
+  if (!/^7656119\d{10}$/.test(id)) throw new Bad("Игрок не найден", 404);
+  const [cached] = await sql`select data from tracker.profiles where steam_id = ${id} and at > now() - interval '10 minutes'`;
+  let steam = cached?.data, problem = "";
+  if (!steam) {
+    try {
+      steam = await fullProfile(id, await setting("steam_key"));
+      await sql`insert into tracker.profiles (steam_id, data) values (${id}, ${sql.json(steam)}) on conflict (steam_id) do update set data = excluded.data, at = now()`;
+    } catch (e) {
+      if (!(e instanceof Bad) || e.code === 404) throw e;
+      problem = e.message;
+      steam = (await sql`select data from tracker.profiles where steam_id = ${id}`)[0]?.data ?? null;
+    }
+  }
+  if (steam) {
+    const label = await labels([steam.addr, ...steam.friends.map((f: { addr: string }) => f.addr)], await setting("steam_key"));
+    steam = { ...steam, state: stateOf(steam), label: label(steam.addr),
+      friends: steam.friends.map((f: { addr: string }) => ({ ...f, label: label(f.addr), near: !!steam.addr && f.addr === steam.addr })).sort((a: { near: boolean; addr: string }, b: { near: boolean; addr: string }) => Number(b.near) - Number(a.near) || Number(!!b.addr) - Number(!!a.addr)).slice(0, 40) };
+  }
+  const [p] = await sql`select id, steam_id, nick, grp, note, notify, avatar, is_public, state, presence, session_id, created, checked from tracker.players where steam_id = ${id}`;
+  if (!p) {
+    if (!steam) throw new Bad(problem, 502);
+    return { now: new Date(), problem, steam, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), sessions: [], days: [], mates: [] };
+  }
+  if (steam) await rememberNicks(p.id, steam.nicks);
+  const [nicks, sessions, log, mates] = await Promise.all([
+    sql`select nick, first from tracker.nicks where player_id = ${p.id} order by first desc`,
+    sql`select id, place, label, start, last from tracker.sessions where player_id = ${p.id} order by last desc, id desc limit 1000`,
+    sql`select day::text, base, data from tracker.stats_log where player_id = ${p.id} order by day desc limit 31`,
+    sql`select steam_id as id, nick, avatar, first, last, minutes from tracker.mates where player_id = ${p.id} order by minutes desc, last desc limit 30`,
+  ]);
+  // Прирост за день: счётчики на конец дня минус счётчики на конец прошлого записанного дня
+  const days = log.slice(0, 30).map((d, i) => {
+    const from = log[i + 1]?.data ?? d.base;
+    return { day: d.day, grown: Object.fromEntries(Object.entries(d.data as Record<string, number>).map(([k, v]) => [k, v - (from[k] ?? 0)]).filter(([, v]) => (v as number) > 0)) };
+  });
+  return { now: new Date(), problem, steam, player: p, nicks, sessions, days, mates };
+}
+
+// Кто-то уже есть в базе: только переносим в состав. Нового добавляем вместе с известными никами
+async function addPlayer(st: Steam, grp: string) {
+  const [had] = await sql`select id, grp from tracker.players where steam_id = ${st.id}`;
+  if (had) { if (grp && had.grp !== grp) await sql`update tracker.players set grp = ${grp} where id = ${had.id}`; return false; }
+  const [{ n }] = await sql`select count(*)::int as n from tracker.players`;
+  if (n >= 200) throw new Bad("Трекер уже записывает 200 игроков, это предел");
+  const nick = str(st.nick, 64) || st.id;
+  const [p] = await sql`insert into tracker.players (steam_id, nick, avatar, is_public, grp) values (${st.id}, ${nick}, ${st.avatar}, ${st.isPublic}, ${grp}) on conflict do nothing returning id`;
+  if (!p) return false;
+  const [known] = await sql`select data from tracker.profiles where steam_id = ${st.id}`;
+  if (known) await rememberNicks(p.id, known.data.nicks);
+  await sql`insert into tracker.nicks (player_id, nick) values (${p.id}, ${nick}) on conflict do nothing`;
+  return true;
+}
 
 const actions: Record<string, (a: Args) => Promise<unknown>> = {
   async overview() {
@@ -136,62 +207,46 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
     }).sort((x, y) => Number(y.state === "rust") - Number(x.state === "rust"));
     return { mine, steam, problem };
   },
-  async profile(a) {
-    const id = str(a.id, 17);
-    if (!/^7656119\d{10}$/.test(id)) throw new Bad("Игрок не найден", 404);
-    const [cached] = await sql`select data from tracker.profiles where steam_id = ${id} and at > now() - interval '10 minutes'`;
-    let steam = cached?.data, problem = "";
-    if (!steam) {
-      try {
-        steam = await fullProfile(id, await setting("steam_key"));
-        await sql`insert into tracker.profiles (steam_id, data) values (${id}, ${sql.json(steam)}) on conflict (steam_id) do update set data = excluded.data, at = now()`;
-      } catch (e) {
-        if (!(e instanceof Bad) || e.code === 404) throw e;
-        problem = e.message;
-        steam = (await sql`select data from tracker.profiles where steam_id = ${id}`)[0]?.data ?? null;
-      }
-    }
-    if (steam) {
-      const label = await labels([steam.addr, ...steam.friends.map((f: { addr: string }) => f.addr)], await setting("steam_key"));
-      steam = { ...steam, state: stateOf(steam), label: label(steam.addr),
-        friends: steam.friends.map((f: { addr: string }) => ({ ...f, label: label(f.addr), near: !!steam.addr && f.addr === steam.addr })).sort((a: { near: boolean; addr: string }, b: { near: boolean; addr: string }) => Number(b.near) - Number(a.near) || Number(!!b.addr) - Number(!!a.addr)).slice(0, 40) };
-    }
-    const [p] = await sql`select id, steam_id, nick, grp, note, avatar, is_public, state, presence, session_id, created, checked from tracker.players where steam_id = ${id}`;
-    if (!p) {
-      if (!steam) throw new Bad(problem, 502);
-      return { now: new Date(), problem, steam, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), sessions: [], days: [], mates: [] };
-    }
-    if (steam) await rememberNicks(p.id, steam.nicks);
-    const [nicks, sessions, log, mates] = await Promise.all([
-      sql`select nick, first from tracker.nicks where player_id = ${p.id} order by first desc`,
-      sql`select id, place, label, start, last from tracker.sessions where player_id = ${p.id} order by last desc, id desc limit 1000`,
-      sql`select day::text, base, data from tracker.stats_log where player_id = ${p.id} order by day desc limit 31`,
-      sql`select steam_id as id, nick, avatar, first, last, minutes from tracker.mates where player_id = ${p.id} order by minutes desc, last desc limit 30`,
-    ]);
-    // Прирост за день: счётчики на конец дня минус счётчики на конец прошлого записанного дня
-    const days = log.slice(0, 30).map((d, i) => {
-      const from = log[i + 1]?.data ?? d.base;
-      return { day: d.day, grown: Object.fromEntries(Object.entries(d.data as Record<string, number>).map(([k, v]) => [k, v - (from[k] ?? 0)]).filter(([, v]) => (v as number) > 0)) };
-    });
-    return { now: new Date(), problem, steam, player: p, nicks, sessions, days, mates };
-  },
+  profile: (a) => profileOf(str(a.id, 17)),
   async follow(a) {
     const st = await resolveSteam(str(a.id, 200));
-    const [had] = await sql`select 1 from tracker.players where steam_id = ${st.id}`;
-    if (had) return { id: st.id };
-    const [{ n }] = await sql`select count(*)::int as n from tracker.players`;
-    if (n >= 200) throw new Bad("Трекер уже записывает 200 игроков, это предел");
-    const nick = str(st.nick, 64) || st.id;
-    const [p] = await sql`insert into tracker.players (steam_id, nick, avatar, is_public, grp) values (${st.id}, ${nick}, ${st.avatar}, ${st.isPublic}, ${str(a.grp, 40)}) returning id`;
-    const [known] = await sql`select data from tracker.profiles where steam_id = ${st.id}`;
-    if (known) await rememberNicks(p.id, known.data.nicks);
-    await sql`insert into tracker.nicks (player_id, nick) values (${p.id}, ${nick}) on conflict do nothing`;
-    await poll(true);
+    if (await addPlayer(st, str(a.grp, 40))) await poll(true);
     return { id: st.id };
+  },
+  // Список ссылок или SteamID в один состав
+  async follow_many(a) {
+    const grp = str(a.grp, 40), list = [...new Set(str(a.list, 10_000).split(/[\s,;]+/).filter(Boolean))];
+    if (!grp) throw new Bad("Назовите состав");
+    if (!list.length) throw new Bad("Вставьте ссылки на профили Steam или SteamID");
+    if (list.length > 40) throw new Bad("За один раз можно добавить не больше 40 игроков");
+    const bad: string[] = [], found: Steam[] = [];
+    await each(list, 4, async (one) => { try { found.push(await resolveSteam(one)); } catch { bad.push(one.slice(0, 80)); } });
+    let added = 0;
+    for (const st of found) if (await addPlayer(st, grp)) added++;
+    if (added) await poll(true);
+    return { added, moved: found.length - added, bad };
+  },
+  async leave_squad(a) { const p = await one(a.id); await sql`update tracker.players set grp = '' where id = ${p.id}`; return {}; },
+  async squad(a) {
+    const grp = str(a.name, 40);
+    const members = await sql`select id, steam_id, nick, avatar, is_public, state, presence, session_id, checked, created, (select max(last) from tracker.sessions where player_id = p.id) as last_rust from tracker.players p where grp = ${grp} order by nick`;
+    if (!grp || !members.length) throw new Bad("В этом составе никого нет", 404);
+    const sessions = await sql`select id, player_id, place, label, start, last from tracker.sessions where player_id in ${sql(members.map((m) => m.id))} and last > now() - interval '28 days' order by start`;
+    return { now: new Date(), name: grp, members, sessions };
+  },
+  async events() {
+    return await sql`select e.id, e.at, e.kind, e.text, e.was, p.nick, p.steam_id, p.avatar, p.grp from tracker.events e join tracker.players p on p.id = e.player_id order by e.at desc, e.id desc limit 200`;
+  },
+  async share(a) {
+    const id = str(a.id, 17);
+    if (!/^7656119\d{10}$/.test(id)) throw new Bad("Игрок не найден", 404);
+    const token = random(16);
+    await sql`insert into tracker.shares values (${await sha(token)}, ${id}, now() + interval '3 days')`;
+    return { token };
   },
   async save(a) {
     const p = await one(a.id);
-    await sql`update tracker.players set grp = ${str(a.grp, 40)}, note = ${str(a.note, 2000)} where id = ${p.id}`;
+    await sql`update tracker.players set grp = ${str(a.grp, 40)}, note = ${str(a.note, 2000)}, notify = ${a.notify === true} where id = ${p.id}`;
     return {};
   },
   async remove(a) { const p = await one(a.id); await sql`delete from tracker.players where id = ${p.id}`; return {}; },
@@ -254,6 +309,12 @@ Deno.serve(async (req) => {
       if (!hash) throw new Bad("Пароль ещё не задан. Откройте ссылку для первого входа", 401);
       if (!same(await passHash(str(a.password, 200), salt), hash)) { await failed(ip); throw new Bad("Неверный пароль", 401); }
       return send({ token: await newToken() });
+    }
+    if (a.action === "shared") { // отчёт по временной ссылке: без пароля, без заметок и состава
+      const [s] = await sql`select steam_id from tracker.shares where hash = ${await sha(str(a.token, 64))} and expires > now()`;
+      if (!s) throw new Bad("Ссылка на отчёт больше не работает: она действует 3 дня", 404);
+      const r = await profileOf(s.steam_id);
+      return send({ ...r, player: r.player && { ...r.player, note: "", grp: "", notify: false } });
     }
     const token = await sha(req.headers.get("x-token") ?? "");
     const ok = await sql`update tracker.tokens set used = now() where hash = ${token} returning 1`;

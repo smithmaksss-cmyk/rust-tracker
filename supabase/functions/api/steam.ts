@@ -139,6 +139,15 @@ export async function friendIds(id: string, key: string): Promise<string[] | nul
   return r?.friendslist?.friends ? r.friendslist.friends.slice(0, 500).map((f: { steamid: string }) => f.steamid) : null;
 }
 
+export async function banCounts(ids: string[], key: string) {
+  const out = new Map<string, number>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const r = await maybe("ISteamUser/GetPlayerBans/v1", key, { steamids: ids.slice(i, i + 100).join(",") });
+    for (const b of r?.players ?? []) out.set(b.SteamId, b.NumberOfVACBans + b.NumberOfGameBans);
+  }
+  return out;
+}
+
 export async function fullProfile(id: string, key?: string) {
   const xml = await load(`${COMMUNITY}/profiles/${id}/?xml=1`);
   const st = fromXml(xml);
