@@ -152,7 +152,7 @@ function accountHtml(s) {
   if (year) facts.push(['Аккаунт Steam', `с ${year} года`]);
   if (s.level !== null && s.level !== undefined) facts.push(['Уровень Steam', n0(s.level)]);
   if (s.friendsCount !== null && s.friendsCount !== undefined) facts.push(['Друзей в Steam', n0(s.friendsCount)]);
-  return table(facts) + (s.hours === null ? `<p class="sub">${data.hasKey ? 'Часы и статистику игрок скрыл в Steam.' : 'Часы и статистика появятся, когда вы добавите ключ Steam <a href="#/settings">в настройках</a>.'}</p>` : '');
+  return table(facts) + (s.hours === null ? `<p class="sub">${data.hasKey ? Object.keys(s.stats || {}).length ? 'Часы в Rust игрок скрыл в Steam.' : 'Часы и статистику игрок скрыл в Steam.' : 'Часы и статистика появятся, когда вы добавите ключ Steam <a href="#/settings">в настройках</a>.'}</p>` : '');
 }
 
 // Что можно вывести из одних счётчиков, без накопленной истории
@@ -243,6 +243,7 @@ function friendsHtml(r) {
 
 function playerView(r) {
   current = r;
+  if (r.steam && !r.steam.hours) r.steam.hours = r.steam.hours2w = null; // скрытые часы Steam отдаёт нулём
   const p = r.player, s = r.steam, id = p?.steam_id || s.id, nick = p?.nick || s.nick, now = Date.now(), week = now - 7 * DAY;
   document.title = `${nick} · Трекер Rust`;
   const open = p && r.sessions.find(x => x.id === p.session_id);
