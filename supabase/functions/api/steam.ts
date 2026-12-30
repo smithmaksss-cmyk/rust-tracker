@@ -1,5 +1,5 @@
 // Всё, что трекер берёт у Steam.
-import { Bad, str } from "./db.ts";
+import { Bad, str } from "./core.ts";
 
 const STEAM_API = "https://api.steampowered.com";
 const COMMUNITY = "https://steamcommunity.com";
@@ -15,6 +15,8 @@ export async function load(url: string) {
   if (!r.ok) throw new Bad(`Steam ответил ошибкой ${r.status}`, 502);
   return r.text();
 }
+type Params = Record<string, string | number>;
+const apiUrl = (path: string, key: string, params: Params) => `${STEAM_API}/${path}/?${new URLSearchParams({ ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])), key })}`;
 const unxml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
 const tag = (xml: string, t: string) => {
   const m = new RegExp(`<${t}>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*))`).exec(xml);
@@ -40,7 +42,7 @@ export async function steamInfo(ids: string[], key: string | undefined, problems
   const out = new Map<string, Steam>();
   if (key) {
     for (let i = 0; i < ids.length; i += 100) {
-      const data = JSON.parse(await load(`${STEAM_API}/ISteamUser/GetPlayerSummaries/v2/?key=${key}&steamids=${ids.slice(i, i + 100).join(",")}`));
+      const data = JSON.parse(await load(apiUrl("ISteamUser/GetPlayerSummaries/v2", key, { steamids: ids.slice(i, i + 100).join(",") })));
       for (const p of data.response?.players ?? []) {
         out.set(p.steamid, { id: p.steamid, nick: String(p.personaname ?? ""), avatar: picture(p.avatarmedium), isPublic: p.communityvisibilitystate === 3, online: p.personastate > 0, game: p.gameid ? String(p.gameid) : "", addr: addrOf(p.gameserverip) });
       }
@@ -57,7 +59,7 @@ export async function presenceOf(id: string) {
   try { return str(JSON.parse(await load(`${COMMUNITY}/miniprofile/${BigInt(id) - 76561197960265728n}/json/`)).in_game?.rich_presence, 120); } catch { return ""; }
 }
 export async function serversAt(ip: string, key: string) {
-  const r = JSON.parse(await load(`${STEAM_API}/IGameServersService/GetServerList/v1/?key=${key}&limit=50&filter=${encodeURIComponent(`\\appid\\${RUST}\\gameaddr\\${ip}`)}`));
+  const r = JSON.parse(await load(apiUrl("IGameServersService/GetServerList/v1", key, { limit: 50, filter: `\\appid\\${RUST}\\gameaddr\\${ip}` })));
   return (r.response?.servers ?? []) as { addr: string; gameport: number; name: string; players: number; max_players: number }[];
 }
 export const pick = (list: Awaited<ReturnType<typeof serversAt>>, port: number) => list.find((s) => s.gameport === port) ?? list.find((s) => s.addr.endsWith(`:${port}`));
@@ -71,7 +73,7 @@ export async function resolveSteam(input: string) {
   return p;
 }
 export async function checkKey(key: string) {
-  try { await load(`${STEAM_API}/ISteamUser/GetPlayerSummaries/v2/?key=${key}&steamids=76561197960435530`); }
+  try { await load(apiUrl("ISteamUser/GetPlayerSummaries/v2", key, { steamids: "76561197960435530" })); }
   catch (e) { throw new Bad((e as Error).message.startsWith("Steam не принял") ? "Steam не принял этот ключ" : (e as Error).message); }
 }
 
@@ -114,35 +116,57 @@ async function aliases(id: string) {
   } catch { return []; }
 }
 // Закрытые данные Steam отдаёт ошибкой: для профиля это просто «нет данных»
-async function maybe(url: string) {
-  try { const r = await fetch(url, { signal: AbortSignal.timeout(12_000) }); return r.ok ? JSON.parse(await r.text()) : (await r.body?.cancel(), null); } catch { return null; }
+async function maybe(path: string, key: string, params: Params) {
+  try { const r = await fetch(apiUrl(path, key, params), { signal: AbortSignal.timeout(12_000) }); return r.ok ? JSON.parse(await r.text()) : (await r.body?.cancel(), null); } catch { return null; }
+}
+export async function rustMinutes(id: string, key: string): Promise<{ all: number; recent: number } | null> {
+  const r = await maybe("IPlayerService/GetOwnedGames/v1", key, { steamid: id, include_played_free_games: 1, "appids_filter[0]": RUST });
+  const g = r?.response?.games?.find((x: { appid: number }) => String(x.appid) === RUST);
+  return g ? { all: g.playtime_forever, recent: g.playtime_2weeks ?? 0 } : null;
+}
+// Счётчики Rust, которые показывает сайт. Остальные (открыл инвентарь, помахал рукой) не храним
+const STATS = new Set(["kill_player", "deaths", "headshot", "bullet_fired", "bullet_hit_player", "arrow_fired", "arrow_hit_player", "shotgun_fired", "shotgun_hit_player", "rocket_fired", "grenades_thrown", "melee_strikes", "wounded",
+  "death_suicide", "death_fall", "death_wolf", "death_bear", "kill_scientist", "kill_bear", "kill_boar", "kill_stag", "kill_wolf", "kill_chicken",
+  "harvested_wood", "harvested_stones", "acquired_metal.ore", "acquired_scrap", "acquired_lowgradefuel", "harvested_cloth", "harvested_leather", "destroyed_barrels",
+  "placed_blocks", "upgraded_blocks", "blueprint_studied", "wires_connected", "missions_completed", "seconds_speaking", "horse_distance_ridden_km"]);
+export type Stats = Record<string, number>;
+export async function rustStats(id: string, key: string): Promise<Stats> {
+  const r = await maybe("ISteamUserStats/GetUserStatsForGame/v2", key, { appid: RUST, steamid: id });
+  return Object.fromEntries((r?.playerstats?.stats ?? []).filter((s: { name: string; value: number }) => STATS.has(s.name) && s.value > 0).map((s: { name: string; value: number }) => [s.name, Math.round(s.value)]));
+}
+export async function friendIds(id: string, key: string): Promise<string[] | null> {
+  const r = await maybe("ISteamUser/GetFriendList/v1", key, { steamid: id, relationship: "friend" });
+  return r?.friendslist?.friends ? r.friendslist.friends.slice(0, 500).map((f: { steamid: string }) => f.steamid) : null;
 }
 
 export async function fullProfile(id: string, key?: string) {
   const xml = await load(`${COMMUNITY}/profiles/${id}/?xml=1`);
   const st = fromXml(xml);
   if (!st) throw new Bad("Steam не нашёл такой профиль", 404);
-  const [nicks, live, presence, games, bans, stats] = await Promise.all([
+  const [nicks, live, presence, mins, bans, stats, level, achievements, friends] = await Promise.all([
     aliases(id),
     key ? steamInfo([id], key, new Set()).then((m) => m.get(id), () => undefined) : undefined,
     st.game === RUST ? presenceOf(id) : "",
-    key ? maybe(`${STEAM_API}/IPlayerService/GetOwnedGames/v1/?key=${key}&steamid=${id}&include_played_free_games=1&appids_filter[0]=${RUST}`) : null,
-    key ? maybe(`${STEAM_API}/ISteamUser/GetPlayerBans/v1/?key=${key}&steamids=${id}`) : null,
-    key ? maybe(`${STEAM_API}/ISteamUserStats/GetUserStatsForGame/v2/?key=${key}&appid=${RUST}&steamid=${id}`) : null,
+    key ? rustMinutes(id, key) : null,
+    key ? maybe("ISteamUser/GetPlayerBans/v1", key, { steamids: id }) : null,
+    key ? rustStats(id, key) : {},
+    key ? maybe("IPlayerService/GetSteamLevel/v1", key, { steamid: id }) : null,
+    key ? maybe("ISteamUserStats/GetPlayerAchievements/v1", key, { appid: RUST, steamid: id }) : null,
+    key ? friendIds(id, key) : null,
   ]);
-  const own = games?.response?.games?.find((g: { appid: number }) => String(g.appid) === RUST);
+  const around = key && friends?.length ? [...(await steamInfo(friends, key, new Set()).catch(() => new Map<string, Steam>())).values()].filter((f) => f.game === RUST) : [];
   const shown = xml.split("<mostPlayedGame>").slice(1).find((g) => g.includes(`/app/${RUST}`)) ?? "";
   const hours = (s: string) => (s ? Number(s.replace(/,/g, "")) : null);
   const ban = bans?.players?.[0];
-  const all = Object.fromEntries((stats?.playerstats?.stats ?? []).map((s: { name: string; value: number }) => [s.name, s.value]));
-  const want = ["kill_player", "deaths", "headshot", "bullet_hit_player", "bullet_fired", "harvested_wood", "harvested_stones"];
+  const got = (achievements?.playerstats?.achievements ?? []).filter((a: { achieved: number; unlocktime: number }) => a.achieved && a.unlocktime > 0).map((a: { unlocktime: number }) => a.unlocktime);
   const { id: steamId, nick, avatar, isPublic, online, game } = { ...st, ...(live ?? {}) };
   return {
     id: steamId, nick, avatar: picture(tag(xml, "avatarFull")) || avatar, isPublic, online, game, addr: live?.addr || st.addr, presence, nicks,
-    since: tag(xml, "memberSince").slice(0, 40),
-    hours: own ? own.playtime_forever / 60 : hours(tag(shown, "hoursOnRecord")),
-    hours2w: own ? (own.playtime_2weeks ?? 0) / 60 : hours(tag(shown, "hoursPlayed")),
+    since: tag(xml, "memberSince").slice(0, 40), level: level?.response?.player_level ?? null,
+    achievements: got.length, firstRust: got.length ? new Date(Math.min(...got) * 1000).toISOString() : null,
+    hours: mins ? mins.all / 60 : hours(tag(shown, "hoursOnRecord")), hours2w: mins ? mins.recent / 60 : hours(tag(shown, "hoursPlayed")),
     vac: ban ? ban.NumberOfVACBans : Number(tag(xml, "vacBanned")) || 0, gameBans: ban ? ban.NumberOfGameBans : null, banDays: ban && (ban.NumberOfVACBans || ban.NumberOfGameBans) ? ban.DaysSinceLastBan : null,
-    stats: Object.fromEntries(want.filter((k) => typeof all[k] === "number").map((k) => [k, all[k]])),
+    stats, friendsOpen: friends !== null, friendsCount: friends?.length ?? null,
+    friends: around.map((f) => ({ id: f.id, nick: f.nick, avatar: f.avatar, addr: f.addr })),
   };
 }
