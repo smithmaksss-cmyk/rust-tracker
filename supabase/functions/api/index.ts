@@ -1,121 +1,10 @@
-// Трекер игроков Rust: вход, данные для сайта и проверка игроков по расписанию.
-import postgres from "npm:postgres@3.4.5";
+// Трекер игроков Rust: поиск и профили игроков, данные для сайта, проверка по расписанию.
+import { failed, guard, newToken, passHash, same, setPassword, sha } from "./auth.ts";
+import { type Args, Bad, num, saveSetting, setting, sql, str } from "./db.ts";
+import { checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
-const STEAM_API = "https://api.steampowered.com";
-const COMMUNITY = "https://steamcommunity.com";
-const RUST = "252490";
 const GAP_MS = 7 * 60_000; // проверки идут раз в 2 минуты; короткий пропуск сеанс не рвёт
-
-const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 3, idle_timeout: 20 });
-
-class Bad extends Error { constructor(m: string, public code = 400) { super(m); } }
-type Args = Record<string, unknown>;
-const str = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/\u0000/g, "").trim().slice(0, max);
-const num = (v: unknown) => (Number.isSafeInteger(Number(v)) ? Number(v) : 0);
-
-// ---------- Настройки и вход ----------
-async function setting(k: string) { return (await sql`select v from tracker.settings where k = ${k}`)[0]?.v as string | undefined; }
-async function saveSetting(k: string, v: string) { await sql`insert into tracker.settings values (${k}, ${v}) on conflict (k) do update set v = excluded.v`; }
-
-const hex = (b: ArrayBuffer | Uint8Array) => [...new Uint8Array(b as ArrayBuffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
-const enc = new TextEncoder();
-const sha = async (s: string) => hex(await crypto.subtle.digest("SHA-256", enc.encode(s)));
-const random = (n: number) => hex(crypto.getRandomValues(new Uint8Array(n)));
-async function passHash(password: string, salt: string) {
-  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations: 210_000 }, key, 256));
-}
-function same(a: string, b: string) {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-async function newToken() {
-  const token = random(32);
-  await sql`insert into tracker.tokens (hash) values (${await sha(token)})`;
-  return token;
-}
-async function setPassword(password: string) {
-  if (password.length < 10) throw new Bad("Пароль должен быть не короче 10 символов");
-  const salt = random(16);
-  await saveSetting("password", `${salt}:${await passHash(password, salt)}`);
-  await sql`delete from tracker.tokens`;
-}
-async function guard(ip: string) {
-  const [f] = await sql`select count(*) filter (where ip = ${ip} and at > now() - interval '15 minutes')::int as mine,
-    count(*) filter (where at > now() - interval '1 hour')::int as total from tracker.login_fails`;
-  if (f.mine >= 8 || f.total >= 200) throw new Bad("Слишком много попыток. Подождите 15 минут", 429);
-}
-const failed = (ip: string) => sql`insert into tracker.login_fails (ip) values (${ip})`;
-
-// ---------- Steam ----------
-type Steam = { id: string; nick: string; avatar: string; isPublic: boolean; online: boolean; game: string; addr: string };
-
-async function load(url: string) {
-  let r: Response;
-  try { r = await fetch(url, { headers: { "accept-language": "en" }, signal: AbortSignal.timeout(12_000) }); } catch { throw new Bad("Нет связи со Steam", 502); }
-  if (r.status === 401 || r.status === 403) throw new Bad("Steam не принял ключ. Проверьте его в настройках", 502);
-  if (r.status === 429) throw new Bad("Steam просит подождать: слишком много запросов", 502);
-  if (!r.ok) throw new Bad(`Steam ответил ошибкой ${r.status}`, 502);
-  return r.text();
-}
-const unxml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
-const tag = (xml: string, t: string) => {
-  const m = new RegExp(`<${t}>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*))`).exec(xml);
-  return m?.[1] !== undefined ? m[1].trim() : unxml(m?.[2] ?? "").trim();
-};
-const addrOf = (a: unknown) => (typeof a === "string" && /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a) && !a.startsWith("0.0.0.0") && !a.endsWith(":0") ? a : "");
-const picture = (u: unknown) => (typeof u === "string" && /^https:\/\/avatars\.[a-z.]*(steamstatic\.com|akamaihd\.net)\//.test(u) ? u : "");
-
-function fromXml(xml: string): Steam | null {
-  const id = tag(xml, "steamID64");
-  if (!id) return null;
-  const state = tag(xml, "onlineState");
-  return {
-    id, nick: tag(xml, "steamID"), avatar: picture(tag(xml, "avatarMedium")), isPublic: tag(xml, "privacyState") === "public",
-    online: state !== "offline", game: state === "in-game" ? /\/app\/(\d+)/.exec(xml.slice(xml.indexOf("<inGameInfo>")))?.[1] ?? "other" : "", addr: addrOf(tag(xml, "inGameServerIP")),
-  };
-}
-async function each<T>(list: T[], workers: number, fn: (x: T) => Promise<void>) {
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(workers, list.length) }, async () => { while (i < list.length) await fn(list[i++]); }));
-}
-async function steamInfo(ids: string[], key: string | undefined, problems: Set<string>) {
-  const out = new Map<string, Steam>();
-  if (key) {
-    for (let i = 0; i < ids.length; i += 100) {
-      const data = JSON.parse(await load(`${STEAM_API}/ISteamUser/GetPlayerSummaries/v2/?key=${key}&steamids=${ids.slice(i, i + 100).join(",")}`));
-      for (const p of data.response?.players ?? []) {
-        out.set(p.steamid, { id: p.steamid, nick: String(p.personaname ?? ""), avatar: picture(p.avatarmedium), isPublic: p.communityvisibilitystate === 3, online: p.personastate > 0, game: p.gameid ? String(p.gameid) : "", addr: addrOf(p.gameserverip) });
-      }
-    }
-    return out;
-  }
-  await each(ids, 4, async (id) => {
-    try { const p = fromXml(await load(`${COMMUNITY}/profiles/${id}/?xml=1`)); if (p) out.set(id, p); } catch (e) { problems.add((e as Error).message); }
-  });
-  return out;
-}
-// Строка статуса из мини-профиля: «Main menu», «Connecting to a server», «Exploring a monument»
-async function presenceOf(id: string) {
-  try { return str(JSON.parse(await load(`${COMMUNITY}/miniprofile/${BigInt(id) - 76561197960265728n}/json/`)).in_game?.rich_presence, 120); } catch { return ""; }
-}
-async function serversAt(ip: string, key: string) {
-  const r = JSON.parse(await load(`${STEAM_API}/IGameServersService/GetServerList/v1/?key=${key}&limit=50&filter=${encodeURIComponent(`\\appid\\${RUST}\\gameaddr\\${ip}`)}`));
-  return (r.response?.servers ?? []) as { addr: string; gameport: number; name: string; players: number; max_players: number }[];
-}
-const pick = (list: Awaited<ReturnType<typeof serversAt>>, port: number) => list.find((s) => s.gameport === port) ?? list.find((s) => s.addr.endsWith(`:${port}`));
-
-async function resolveSteam(input: string) {
-  const id = /(?:^|\/profiles\/)(7656119\d{10})(?:\D|$)/.exec(input)?.[1];
-  const name = id ? null : /steamcommunity\.com\/id\/([\w-]+)/i.exec(input)?.[1];
-  if (!id && !name) throw new Bad("Нужна ссылка на профиль Steam или SteamID из 17 цифр");
-  const p = fromXml(await load(id ? `${COMMUNITY}/profiles/${id}/?xml=1` : `${COMMUNITY}/id/${name}/?xml=1`));
-  if (!p) throw new Bad("Steam не нашёл такой профиль");
-  return p;
-}
 
 // ---------- Проверка игроков ----------
 async function poll(manual: boolean) {
@@ -148,7 +37,7 @@ async function poll(manual: boolean) {
     if (!st) return; // Steam не ответил про игрока: ничего не меняем, сайт покажет, что данные старые
     const nick = str(st.nick, 64) || p.nick;
     await sql`insert into tracker.nicks (player_id, nick, first, last) values (${p.id}, ${nick}, ${now}, ${now}) on conflict (player_id, nick) do update set last = excluded.last`;
-    let state = st.game === RUST ? "rust" : st.game ? "other" : st.online ? "online" : st.isPublic ? "offline" : "hidden";
+    let state = stateOf(st);
     let presence = "", session: number | null = null;
     if (state === "rust") {
       inRust++;
@@ -166,6 +55,12 @@ async function poll(manual: boolean) {
   await saveSetting("problems", JSON.stringify([...problems]));
   await saveSetting("last_poll", now.toISOString());
   await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;
+  await sql`delete from tracker.profiles where at < now() - interval '7 days'`;
+}
+
+const stateOf = (st: Pick<Steam, "game" | "online" | "isPublic">) => (st.game === RUST ? "rust" : st.game ? "other" : st.online ? "online" : st.isPublic ? "offline" : "hidden");
+async function rememberNicks(playerId: number, list: { nick: string; at: string | Date | null }[]) {
+  for (const n of list) await sql`insert into tracker.nicks (player_id, nick, first, last) values (${playerId}, ${n.nick}, ${n.at}, ${n.at}) on conflict (player_id, nick) do update set first = least(tracker.nicks.first, excluded.first)`;
 }
 
 async function keepSession(playerId: number, addr: string, presence: string, servers: Args[], key: string | undefined, now: Date): Promise<number> {
@@ -196,13 +91,6 @@ async function placeName(addr: string, key?: string) {
 }
 
 // ---------- Действия сайта ----------
-function bmUrl(v: unknown) {
-  const s = str(v, 200);
-  if (!s) return "";
-  const m = /^(?:https?:\/\/)?(?:www\.)?battlemetrics\.com\/(?:rcon\/)?players\/(\d+)/i.exec(s);
-  if (!m) throw new Bad("Ссылка BattleMetrics должна вести на страницу игрока");
-  return `https://www.battlemetrics.com/players/${m[1]}`;
-}
 const one = async (id: unknown) => {
   const [p] = await sql`select * from tracker.players where id = ${num(id)}`;
   if (!p) throw new Bad("Игрок не найден", 404);
@@ -222,28 +110,68 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
     const [seen, total] = (o.addr_stats ?? "0:0").split(":").map(Number);
     return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, addrSeen: seen, addrTotal: total, players, recent, nicks, servers };
   },
-  async player(a) {
-    const p = await one(a.id);
+  // Поиск: сначала свои игроки (и их старые ники), потом люди из Steam; кто сейчас в Rust, выше
+  async search(a) {
+    const q = str(a.q, 200);
+    if (/^\d{17}$|steamcommunity\.com\//i.test(q)) return { open: (await resolveSteam(q)).id };
+    if (q.length < 2) throw new Bad("Введите хотя бы 2 символа ника");
+    const mine = await sql`select p.steam_id as id, p.nick, p.avatar, p.state, (select string_agg(n.nick, ', ' order by n.first desc) from tracker.nicks n where n.player_id = p.id and n.nick <> p.nick) as aka
+      from tracker.players p where strpos(lower(p.nick), lower(${q})) > 0 or exists (select 1 from tracker.nicks n where n.player_id = p.id and strpos(lower(n.nick), lower(${q})) > 0) order by p.nick limit 20`;
+    const own = new Set(mine.map((p) => p.id));
+    let found: Awaited<ReturnType<typeof searchSteam>> = [], problem = "";
+    try { found = (await searchSteam(q)).filter((p) => !own.has(p.id)); } catch (e) { problem = (e as Error).message; }
+    const live = await steamInfo(found.map((p) => p.id), await setting("steam_key"), new Set()).catch(() => new Map<string, Steam>());
+    const steam = found.map((p) => {
+      const st = live.get(p.id);
+      return { ...p, state: st ? stateOf(st) : "new" };
+    }).sort((x, y) => Number(y.state === "rust") - Number(x.state === "rust"));
+    return { mine, steam, problem };
+  },
+  async profile(a) {
+    const id = str(a.id, 17);
+    if (!/^7656119\d{10}$/.test(id)) throw new Bad("Игрок не найден", 404);
+    const [cached] = await sql`select data from tracker.profiles where steam_id = ${id} and at > now() - interval '10 minutes'`;
+    let steam = cached?.data, problem = "";
+    if (!steam) {
+      try {
+        steam = await fullProfile(id, await setting("steam_key"));
+        await sql`insert into tracker.profiles (steam_id, data) values (${id}, ${sql.json(steam)}) on conflict (steam_id) do update set data = excluded.data, at = now()`;
+      } catch (e) {
+        if (!(e instanceof Bad) || e.code === 404) throw e;
+        problem = e.message;
+        steam = (await sql`select data from tracker.profiles where steam_id = ${id}`)[0]?.data ?? null;
+      }
+    }
+    const [p] = await sql`select * from tracker.players where steam_id = ${id}`;
+    if (!p) {
+      if (!steam) throw new Bad(problem, 502);
+      const label = steam.addr ? (await sql`select name from tracker.places where addr = ${steam.addr} and name <> ''`)[0]?.name ?? steam.addr : "";
+      return { now: new Date(), problem, steam: { ...steam, state: stateOf(steam), label }, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), sessions: [] };
+    }
+    if (steam) await rememberNicks(p.id, steam.nicks);
     const [nicks, sessions] = await Promise.all([
-      sql`select nick, first, last from tracker.nicks where player_id = ${p.id} order by last desc, first desc`,
+      sql`select nick, first from tracker.nicks where player_id = ${p.id} order by first desc`,
       sql`select id, place, label, start, last from tracker.sessions where player_id = ${p.id} order by last desc, id desc limit 1000`,
     ]);
-    return { now: new Date(), ...p, nicks, sessions };
+    return { now: new Date(), problem, steam, player: p, nicks, sessions };
   },
-  async add(a) {
-    const st = await resolveSteam(str(a.input, 200));
-    const [had] = await sql`select id from tracker.players where steam_id = ${st.id}`;
-    if (had) return { id: had.id, had: true };
+  async follow(a) {
+    const st = await resolveSteam(str(a.id, 200));
+    const [had] = await sql`select 1 from tracker.players where steam_id = ${st.id}`;
+    if (had) return { id: st.id };
     const [{ n }] = await sql`select count(*)::int as n from tracker.players`;
-    if (n >= 200) throw new Bad("В трекере уже 200 игроков, это предел");
-    const [p] = await sql`insert into tracker.players (steam_id, nick, avatar, is_public, grp) values (${st.id}, ${str(st.nick, 64) || st.id}, ${st.avatar}, ${st.isPublic}, ${str(a.grp, 40)}) returning id`;
-    await sql`insert into tracker.nicks (player_id, nick) values (${p.id}, ${str(st.nick, 64) || st.id})`;
+    if (n >= 200) throw new Bad("Трекер уже записывает 200 игроков, это предел");
+    const nick = str(st.nick, 64) || st.id;
+    const [p] = await sql`insert into tracker.players (steam_id, nick, avatar, is_public, grp) values (${st.id}, ${nick}, ${st.avatar}, ${st.isPublic}, ${str(a.grp, 40)}) returning id`;
+    const [known] = await sql`select data from tracker.profiles where steam_id = ${st.id}`;
+    if (known) await rememberNicks(p.id, known.data.nicks);
+    await sql`insert into tracker.nicks (player_id, nick) values (${p.id}, ${nick}) on conflict do nothing`;
     await poll(true);
-    return { id: p.id };
+    return { id: st.id };
   },
   async save(a) {
     const p = await one(a.id);
-    await sql`update tracker.players set grp = ${str(a.grp, 40)}, note = ${str(a.note, 2000)}, bm_url = ${bmUrl(a.bm_url)} where id = ${p.id}`;
+    await sql`update tracker.players set grp = ${str(a.grp, 40)}, note = ${str(a.note, 2000)} where id = ${p.id}`;
     return {};
   },
   async remove(a) { const p = await one(a.id); await sql`delete from tracker.players where id = ${p.id}`; return {}; },
@@ -263,8 +191,8 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
     const key = str(a.key, 64);
     if (!key) { await sql`delete from tracker.settings where k in ('steam_key', 'addr_stats')`; return {}; }
     if (!/^[0-9a-f]{32}$/i.test(key)) throw new Bad("Ключ Steam состоит из 32 символов: цифры и буквы от A до F");
-    try { await load(`${STEAM_API}/ISteamUser/GetPlayerSummaries/v2/?key=${key}&steamids=76561197960435530`); }
-    catch (e) { throw new Bad((e as Error).message.startsWith("Steam не принял") ? "Steam не принял этот ключ" : (e as Error).message); }
+    await checkKey(key);
+    await sql`delete from tracker.profiles`;
     await saveSetting("steam_key", key);
     await poll(true);
     return {};
