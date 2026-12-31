@@ -306,8 +306,8 @@ function serversHtml(i) {
 const personLink = x => (x.steam_id ? `#/p/${x.steam_id}` : `#/who/${x.id}`);
 function palsHtml(list) {
   if (!list?.length) return '';
-  return `<h2>Заходят и выходят вместе</h2><p class="sub">Кто раз за разом оказывается на ваших серверах в те же минуты. Скорее всего, это его команда, но возможны совпадения.</p>
-    <ul class="rows">${list.map(x => { const inner = `<div class="cut"><div class="name cut">${esc(x.nick)}</div><div class="sub">${x.days} ${plural(x.days, 'день', 'дня', 'дней')}, последний раз ${ago(x.last)}</div></div><span class="num dim">вместе зашли ${x.ins}, вышли ${x.outs}</span>`; return `<li>${shared ? `<div class="row pal">${inner}</div>` : `<a class="row pal" href="${personLink(x)}">${inner}</a>`}</li>`; }).join('')}</ul>`;
+  return `<h2>Играют в одно время</h2><p class="sub">Процент: насколько совпадает их время на ваших серверах за 45 дней. Сверху люди с тем же клан-тегом. Чем больше общих дней, тем вероятнее одна команда, но часть совпадений случайна.</p>
+    <ul class="rows">${list.map(x => { const inner = `<div class="cut"><div class="name cut">${esc(x.nick)}${x.tag ? ' <span class="tag">тот же тег</span>' : ''}</div><div class="sub">${x.days ? `вместе ${x.days} ${plural(x.days, 'день', 'дня', 'дней')}, ${span(x.mins * 60_000)}` : 'в одно время не играли'}</div></div><span class="num dim">${x.part}%</span>`; return `<li>${shared ? `<div class="row pal">${inner}</div>` : `<a class="row pal" href="${personLink(x)}">${inner}</a>`}</li>`; }).join('')}</ul>`;
 }
 const linkHtml = p => `<h2>История серверов</h2>${p.person ? `<p>Привязана ${{ nick: 'автоматически: совпали ник, сервер и время', time: 'автоматически: три раза совпало время входа и выхода, но ник другой', hand: 'вами' }[p.person_how] || ''}.</p><button class="plain" data-act="unlink">Это другой человек, отвязать</button>`
   : '<p class="dim">Ещё не привязана. Трекер сделает это сам, когда Steam покажет, на каком сервере играет человек.</p>'}`;
@@ -339,7 +339,7 @@ function personView(r) {
       <h2>Когда играет</h2><div class="scroll"><div class="heat" id="heat"></div></div><p class="sub" id="heatnote"></p>
       <h2>Сеансы</h2><p class="dim">За 7 дней ${hours(total)}</p>${sessionsHtml(r.sessions, open?.id)}
       ${r.info ? serversHtml(r.info) : ''}</section><section>
-      ${palsHtml(r.pals) || '<h2>Заходят и выходят вместе</h2><p class="dim">Повторяющихся совместных заходов на ваших серверах не видно.</p>'}
+      ${palsHtml(r.pals) || '<h2>Играют в одно время</h2><p class="dim">Постоянных напарников на ваших серверах не видно.</p>'}
       <h2>Ники</h2><table><tbody>${r.nicks.map(n => `<tr><td>${esc(n.nick)}</td><td class="end dim num">${date(n.first)} – ${date(n.last)}</td></tr>`).join('')}</tbody></table>
       <h2>Указать Steam</h2><p class="dim">Знаете, кто это? Вставьте ссылку, и история серверов соединится с его профилем Steam.</p>
       <form class="stack" data-form="person_steam"><label>Ссылка на профиль Steam или SteamID<input name="steam" autocomplete="off" required></label><div><button>Привязать</button></div></form></section></div>`);

@@ -26,18 +26,22 @@ type Row = { p: string; v: string; s: string; e: string | null; n: string };
 const rowsOf = (list: Json[], venue?: string): Row[] => list.filter((x) => x.type === "session" && x.relationships?.player?.data?.id && x.attributes?.start && (venue || x.relationships?.server?.data?.id))
   .map((x) => ({ p: x.relationships.player.data.id, v: venue ?? x.relationships.server.data.id, s: x.attributes.start, e: x.attributes.stop ?? null, n: str(x.attributes.name, 64) }));
 
+// Проверка и загрузка прошлого пишут в одни таблицы. Если база остановила одну из них из-за взаимной блокировки, повторяем
+async function again<T>(write: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) try { return await write(); } catch (e) { if ((e as { code?: string }).code !== "40P01" || i >= 3) throw e; }
+}
 // live: список тех, кто прямо сейчас на сервере, ему верим больше, чем записанному раньше выходу
 async function save(rows: Row[], now: Date, live = false) {
   if (!rows.length) return;
   const data = sql.json(rows);
-  await sql`insert into tracker.visits (person, start, venue, stop, seen)
+  await again(async () => await sql`insert into tracker.visits (person, start, venue, stop, seen)
     select distinct on (p, s, v) p, s, v, e, ${now} from jsonb_to_recordset(${data}) as x(p bigint, v bigint, s timestamptz, e timestamptz) order by p, s, v, e nulls last
     on conflict (person, start, venue) do update set seen = excluded.seen, stop = ${live ? sql`null` : sql`coalesce(excluded.stop, tracker.visits.stop)`}
-    where tracker.visits.stop is null or tracker.visits.stop is distinct from excluded.stop`;
-  await sql`insert into tracker.people (id, nick, first, last)
-    select p, n, min(s), max(coalesce(e, ${now})) from jsonb_to_recordset(${data}) as x(p bigint, s timestamptz, e timestamptz, n text) where n <> '' group by p, n
+    where tracker.visits.stop is null or tracker.visits.stop is distinct from excluded.stop`);
+  await again(async () => await sql`insert into tracker.people (id, nick, first, last)
+    select p, n, min(s), max(coalesce(e, ${now})) from jsonb_to_recordset(${data}) as x(p bigint, s timestamptz, e timestamptz, n text) where n <> '' group by p, n order by p, n
     on conflict (id, nick) do update set first = least(tracker.people.first, excluded.first), last = greatest(tracker.people.last, excluded.last)
-    where excluded.last > tracker.people.last + interval '30 minutes' or excluded.first < tracker.people.first`;
+    where excluded.last > tracker.people.last + interval '30 minutes' or excluded.first < tracker.people.first`);
 }
 async function saveVenues(list: Json[]) {
   const v = list.filter((x) => x.type === "server").map((x) => ({ id: x.id, name: str(x.attributes?.name, 200), addr: x.attributes?.ip ? `${x.attributes.ip}:${x.attributes.port}` : "" }));
@@ -68,7 +72,7 @@ export async function liveCheck(problems: Set<string>, now: Date) {
       }
       await save(await onlineAt(s.venue), now, true);
       // Кого в списке больше нет, тот вышел. После перерыва в проверках точное время добавит historyJob
-      await sql`update tracker.visits set stop = case when ${now}::timestamptz - seen > interval '6 minutes' then seen else ${now}::timestamptz end where venue = ${s.venue} and stop is null and seen < ${now}`;
+      await again(async () => await sql`update tracker.visits set stop = case when ${now}::timestamptz - seen > interval '6 minutes' then seen else ${now}::timestamptz end where venue = ${s.venue} and stop is null and seen < ${now}`);
       await sql`update tracker.venues set checked = ${now} where id = ${s.venue}`;
     } catch (e) { console.error(e); problems.add(trouble(e)); }
   }
@@ -188,14 +192,24 @@ export async function historyJob() {
 }
 
 // ---------- Для страниц сайта ----------
-// Кто раз за разом заходит на сервер одновременно с игроком. Массовые входы после перезапуска сервера не считаем
+// Кто играет в одно время с игроком на ваших серверах. Доля: общее время к времени обоих. Проверено на кланах с тегами: соклановцы попадают в верх списка
+const tagOf = (nick: string) => /^\s*[[({|]\s*([^\])}|]{2,10}?)\s*[\])}|]/.exec(nick)?.[1].toLowerCase();
 export async function together(person: string) {
-  return await sql`with mine as (select venue, start, stop from tracker.visits where person = ${person} and start > now() - interval '60 days' and venue in (select venue from tracker.servers where venue is not null) order by start desc limit 400),
-    near as (select v.person, m.start, v.stop between m.stop - interval '3 minutes' and m.stop + interval '3 minutes' as out, count(*) over (partition by m.venue, m.start) as crowd
-      from mine m join tracker.visits v on v.venue = m.venue and v.start between m.start - interval '3 minutes' and m.start + interval '3 minutes' and v.person <> ${person}),
-    top as (select person, count(distinct start)::int as ins, count(distinct start) filter (where out)::int as outs, count(distinct start::date)::int as days, max(start) as last from near where crowd <= 40 group by person having count(distinct start::date) >= 3),
-    rated as (select t.*, (select count(*) from tracker.visits v where v.person = t.person and v.start > now() - interval '60 days')::int as total from top t)
-    select r.person as id, (select nick from tracker.people where id = r.person order by last desc limit 1) as nick, p.steam_id, p.avatar, r.ins, r.outs, r.days, r.last
-    from rated r left join tracker.players p on p.person = r.person where r.outs >= 2 and r.ins >= 0.1 * r.total order by r.outs + r.ins desc limit 12`;
+  const own = await sql`select nick from tracker.people where id = ${person} and last > now() - interval '45 days'`;
+  const tags = [...new Set(own.map((n) => tagOf(n.nick)).filter(Boolean))] as string[];
+  const same = tags.length ? await sql`select distinct id, nick from tracker.people where last > now() - interval '45 days' and id <> ${person} and exists (select 1 from jsonb_array_elements_text(${sql.json(tags)}) t where strpos(lower(nick), t) > 0) limit 2000` : [];
+  const clan = [...new Set(same.filter((n) => tags.includes(tagOf(n.nick) ?? "")).map((n) => String(n.id)))].slice(0, 60);
+  return await sql`with watched as materialized (select venue from tracker.servers where venue is not null),
+    mine as materialized (select venue, start, coalesce(stop, seen) as stop from tracker.visits where person = ${person} and start > now() - interval '45 days' and venue in (select venue from watched) order by start desc limit 300),
+    me as (select coalesce(sum(extract(epoch from stop - start)), 0) as s from mine),
+    near as (select v.person, sum(extract(epoch from least(m.stop, coalesce(v.stop, v.seen)) - greatest(m.start, v.start))) as s, count(distinct m.start::date)::int as days, max(v.start) as last
+      from mine m join tracker.visits v on v.venue = m.venue and v.start between m.start - interval '16 hours' and m.stop and coalesce(v.stop, v.seen) > m.start and v.person <> ${person} group by 1),
+    clan as (select value::bigint as person from jsonb_array_elements_text(${sql.json(clan)})),
+    picked as ((select person, s, days, last from near where days >= 3 order by s desc limit 150)
+      union select c.person, coalesce(n.s, 0), coalesce(n.days, 0), n.last from clan c left join near n on n.person = c.person),
+    rated as (select x.*, exists (select 1 from clan c where c.person = x.person) as tag, coalesce(x.s / nullif(me.s + t.s - x.s, 0), 0) as part from picked x cross join me
+      cross join lateral (select coalesce(sum(extract(epoch from coalesce(q.stop, q.seen) - q.start)), 0) as s from tracker.visits q where q.person = x.person and q.start > now() - interval '45 days' and q.venue in (select venue from watched)) t)
+    select r.person as id, (select nick from tracker.people where id = r.person order by last desc limit 1) as nick, p.steam_id, r.tag, r.days, r.last, round(r.part::numeric * 100)::int as part, round(r.s / 60)::int as mins
+    from rated r left join tracker.players p on p.person = r.person where r.tag or r.part >= 0.15 order by r.tag desc, r.part * sqrt(r.days) desc limit 15`;
 }
 export const infoOf = async (person: string | null) => (person ? (await sql`select data from tracker.person_info where id = ${person}`)[0]?.data ?? null : null);
