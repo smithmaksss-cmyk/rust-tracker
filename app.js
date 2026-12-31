@@ -46,36 +46,54 @@ const date = t => new Date(t).toLocaleDateString('ru', { day: 'numeric', month: 
 const PRESENCE = { 'Connecting to a server': 'заходит на сервер', 'Exploring a monument': 'на монументе' };
 const placeText = s => s.label || (s.place === 'hours' ? 'Примерно, по счётчику часов' : 'Сервер скрыт');
 function stateOf(p, session) {
-  if (p.checked && Date.now() - new Date(p.checked) > STALE) return { text: 'Нет свежих данных', sub: `проверен ${ago(p.checked)}` };
+  if (p.checked && Date.now() - new Date(p.checked) > STALE) return { kind: 'none', pill: 'Нет данных', text: `проверен ${ago(p.checked)}` };
+  const was = p.last_rust ? `был ${ago(p.last_rust)}` : '';
   switch (p.state) {
-    case 'rust': return { live: true, text: session?.label || 'Играет, сервер скрыт', sub: [session?.start && `уже ${span(new Date(p.checked) - new Date(session.start))}`, PRESENCE[p.presence]].filter(Boolean).join(', ') };
-    case 'menu': return { live: true, text: 'В главном меню Rust', sub: '' };
-    case 'other': return { text: 'В другой игре', sub: p.last_rust ? `в Rust был ${ago(p.last_rust)}` : '' };
-    case 'online': return { text: 'В Steam, не в Rust', sub: p.last_rust ? `в Rust был ${ago(p.last_rust)}` : '' };
-    case 'hidden': return { text: 'Профиль закрыт', sub: 'Steam не показывает игру' };
-    case 'offline': return { text: 'Не в сети', sub: p.last_rust ? `в Rust был ${ago(p.last_rust)}` : '' };
-    default: return { text: 'Статус неизвестен', sub: '' };
+    case 'rust': return { kind: 'rust', pill: 'В Rust', text: session?.label || 'Сервер скрыт', sub: [session?.start && span(Math.max(0, Date.now() - new Date(session.start))), PRESENCE[p.presence]].filter(Boolean).join(', ') };
+    case 'menu': return { kind: 'rust', pill: 'В меню Rust', text: '' };
+    case 'other': return { kind: 'game', pill: 'В другой игре', text: was };
+    case 'online': return { kind: 'on', pill: 'В сети', text: was };
+    case 'hidden': return { kind: 'none', pill: 'Профиль закрыт', text: was };
+    case 'offline': return { kind: 'off', pill: 'Не в сети', text: was };
+    default: return { kind: 'none', pill: 'Неизвестно', text: '' };
   }
 }
 const face = p => p.avatar ? `<img class="face" src="${esc(p.avatar)}" alt="" loading="lazy">` : '<span class="face"></span>';
-const stateHtml = s => `<div class="state ${s.live ? 'live' : ''}"><span class="dot"></span><div class="cut"><div class="what cut">${esc(s.text)}</div>${s.sub ? `<div class="sub cut">${esc(s.sub)}</div>` : ''}</div></div>`;
+const pillHtml = s => `<span class="status status-${s.kind}"><span>${esc(s.pill)}</span></span>`;
+const whereHtml = s => `${s.text ? `<span class="cut ${s.kind === 'rust' ? '' : 'dim'}">${esc(s.text)}</span>` : ''}${s.sub ? `<span class="sub">${esc(s.sub)}</span>` : ''}`;
+const stateHtml = s => `<div class="state">${pillHtml(s)}${whereHtml(s)}</div>`;
+const ICONS = {
+  players: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.4a3.5 3.5 0 0 1 0 6.2M18 14.4c2.2.8 3.5 2.8 3.5 5.6',
+  squads: 'M6 21.5V2.5M6 4h13l-3.5 4.5L19 13H6', events: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3 2',
+  servers: 'M4 6c0-1.400 3.600-2.500 8-2.500s8 1.100 8 2.500-3.600 2.500-8 2.500S4 7.400 4 6zM4 6v12c0 1.400 3.600 2.500 8 2.500s8-1.100 8-2.500V6M4 12c0 1.400 3.600 2.500 8 2.500s8-1.100 8-2.500',
+  kills: 'M4 3.5l11.5 11.5M20 3.5L8.5 15M13 17.5l4.5-4.5M11 17.5L6.5 13M15.750 15.250l4 4.250M8.250 15.250l-4 4.250',
+  settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+  ext: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9', copy: 'M9 9h11v11H9zM5.5 15H4V4h11v1.5', redo: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', more: 'M5 12h.01M12 12h.01M19 12h.01', down: 'M6 9l6 6 6-6',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+};
+const icon = (name, size = 20) => `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${name === 'more' ? 3 : 1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+const wordmark = (tag = 'a') => `<${tag} class="wordmark" ${tag === 'a' ? 'href="#/"' : ''}><img src="img/shield.webp" alt="" width="21" height="40"><span>Трекер</span></${tag}>`;
 const inside = (s, from, to) => Math.max(0, Math.min(new Date(s.last), to) - Math.max(new Date(s.start), from));
 
 // ---------- Состояние ----------
 let data = null, group = '', kills = null, found = null, shared = false;
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 
-function shell(tab, html) {
+const TABS = [['', 'Игроки', 'players'], ['squads', 'Составы', 'squads'], ['events', 'События', 'events'], ['servers', 'Серверы', 'servers'], ['kills', 'Кто меня убил', 'kills'], ['settings', 'Настройки', 'settings']];
+// Полоса под шапкой: заголовок страницы, число и действия
+const band = (title, { count = '', lead = '', side = '' } = {}) => `<div class="band"><div class="band-in"><div class="band-text"><h1>${title}${count === '' ? '' : ` <span class="gold">${count}</span>`}</h1>${lead ? `<div class="lead">${lead}</div>` : ''}</div>${side ? `<div class="links">${side}</div>` : ''}</div></div>`;
+function shell(tab, top, html) {
   if (shared) {
-    app.innerHTML = `<header><span class="brand">Трекер Rust</span><span class="dim">Отчёт об игроке по временной ссылке</span></header><main>${html}</main>`;
+    app.innerHTML = `<header class="top"><div class="top-in">${wordmark('span')}<span class="me dim">Отчёт об игроке</span></div></header>${top}<main>${html}</main>`;
     return;
   }
-  const link = (id, text) => `<a href="#/${id}" ${tab === id ? 'aria-current="page"' : ''}>${text}</a>`;
-  app.innerHTML = `<header>
-    <a class="brand" href="#/">Трекер Rust</a>
-    <nav>${link('', 'Игроки')}${link('squads', 'Составы')}${link('events', 'События')}${link('servers', 'Серверы')}${link('kills', 'Кто меня убил')}${link('settings', 'Настройки')}</nav>
-    <div class="sync"><span id="sync"></span><button data-act="poll">Обновить</button></div>
-  </header><main>${html}</main>`;
+  const on = id => (tab === id ? 'aria-current="page"' : '');
+  app.innerHTML = `<header class="top"><div class="top-in">${wordmark()}
+    <nav class="tabs">${TABS.map(([id, text]) => `<a href="#/${id}" ${on(id)}>${text}</a>`).join('')}</nav>
+    <div class="me"><span id="sync"></span><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
+    ${top}<main>${html}</main>
+    <div class="dock-wrap"><div class="dock-more" id="more" hidden>${TABS.slice(4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
+      <nav class="dock">${TABS.slice(0, 4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}<button data-act="more" class="${['kills', 'settings'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button></nav></div>`;
   syncText();
 }
 function syncText() {
@@ -91,21 +109,20 @@ function loginView() {
   const code = route()[0] === 'setup' ? route()[1] || '' : '';
   document.title = 'Вход · Трекер Rust';
   app.innerHTML = code
-    ? `<form class="login" data-form="setup"><h1>Придумайте пароль</h1><p class="dim">Не короче 10 символов. С ним будете входить вы и тот, кому вы его дадите.</p>
+    ? `<form class="login" data-form="setup"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Придумайте пароль</h1><p class="dim">Не короче 10 символов. С ним будете входить вы и тот, кому вы его дадите.</p>
        <input type="hidden" name="code" value="${esc(code)}"><label>Пароль<input name="password" type="password" minlength="10" autocomplete="new-password" required autofocus></label><button class="main">Сохранить и войти</button></form>`
-    : `<form class="login" data-form="login"><h1>Трекер Rust</h1><label>Пароль<input name="password" type="password" autocomplete="current-password" required autofocus></label><button class="main">Войти</button></form>`;
+    : `<form class="login" data-form="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1><label>Пароль<input name="password" type="password" autocomplete="current-password" required autofocus></label><button class="main">Войти</button></form>`;
 }
 
 // ---------- Игроки ----------
-const findForm = (q = '') => `<form class="bar find" data-form="find"><label class="grow">Ник, ссылка на профиль Steam или SteamID<input name="q" type="search" value="${esc(q)}" autocomplete="off" required></label><button class="main">Найти игрока</button></form>`;
+const findForm = (q = '') => `<form class="bar find" data-form="find"><input name="q" type="search" value="${esc(q)}" placeholder="Ник, SteamID или ссылка на профиль" aria-label="Ник, SteamID или ссылка на профиль" autocomplete="off" required><button class="main">Найти</button></form>`;
 
 function playersView() {
   document.title = 'Трекер Rust';
   const groups = [...new Set(data.players.map(p => p.grp).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   if (!groups.includes(group)) group = '';
-  shell('', `<h1>Игроки Rust</h1><br>${findForm()}
-    ${data.players.length ? `<div class="split"><h2>Записываю историю</h2>${groups.length ? `<select id="grp" aria-label="Состав"><option value="">Все составы</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div><div id="list"></div>`
-    : '<div class="note"><p>Вставьте ссылку на профиль Steam или SteamID: трекер сразу соберёт всё, что известно об игроке, и начнёт записывать историю. По нику можно найти человека и открыть его профиль.</p></div>'}`);
+  shell('', band('Игроки', { count: data.players.length }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Состав"><option value="">Все составы</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
+    ${data.players.length ? '<div id="list"></div>' : '<div class="note"><p>Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока.</p></div>'}`);
   listView();
 }
 function listView() {
@@ -119,15 +136,14 @@ function listView() {
 }
 function playerRows(box, list, extra = () => '') {
   const now = Date.now(), from = now - DAY;
-  box.innerHTML = `<div class="axis"><span></span><span></span><span></span><span class="span"><span>${time(from)} вчера</span><span>Игра за сутки</span><span>сейчас</span></span><span class="right">7 дней</span></div>
+  box.innerHTML = `<div class="list"><div class="axis"><span>Игрок</span><span>Сервер</span><span>За сутки</span><span class="right">7 дней</span></div>
   <ul class="rows">${list.map(p => {
-    const bars = p.ses.filter(s => new Date(s.last) > from).map(s => ({ left: Math.max(0, (new Date(s.start) - from) / DAY * 100), wide: inside(s, from, now) / DAY * 100, s }));
-    return `<li><a class="row" href="#/p/${p.steam_id}">${face(p)}
-      <div class="cut"><div class="name cut">${esc(p.nick)}</div><div class="sub cut">${esc(p.sub ?? p.grp)}</div></div>
-      ${stateHtml(stateOf(p, p.here))}
-      <div class="day" role="img" aria-label="За сутки ${hours(bars.reduce((n, b) => n + inside(b.s, from, now), 0))}">${bars.map(b => `<i data-left="${b.left.toFixed(2)}" data-wide="${b.wide.toFixed(2)}" title="${time(b.s.start)}–${time(b.s.last)}, ${esc(placeText(b.s))}"></i>`).join('')}</div>
+    const bars = p.ses.filter(s => new Date(s.last) > from).map(s => ({ left: Math.max(0, (new Date(s.start) - from) / DAY * 100), wide: inside(s, from, now) / DAY * 100, s })), st = stateOf(p, p.here), sub = p.sub ?? p.grp;
+    return `<li><a class="row" href="#/p/${p.steam_id}"><div class="person">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div><div class="under">${sub ? `<span class="sub cut">${esc(sub)}</span>` : ''}${pillHtml(st)}</div></div></div>
+      <div class="where cut">${whereHtml(st)}</div>
+      <div class="day" role="img" aria-label="За сутки ${hours(bars.reduce((n, b) => n + inside(b.s, from, now), 0))}">${bars.map(b => `<i data-left="${b.left.toFixed(2)}" data-wide="${b.wide.toFixed(2)}" data-tip="${esc(`${time(b.s.start)}–${time(b.s.last)}\n${placeText(b.s)}`)}"></i>`).join('')}</div>
       <div class="right num">${hours(p.ses.reduce((n, s) => n + inside(s, now - 7 * DAY, now), 0))}</div></a>${extra(p)}</li>`;
-  }).join('')}</ul>`;
+  }).join('')}</ul></div>`;
   // стиль ставим из кода: политика безопасности страницы запрещает его в разметке
   for (const i of box.querySelectorAll('.day i')) { i.style.left = `${i.dataset.left}%`; i.style.width = `${i.dataset.wide}%`; }
 }
@@ -137,9 +153,9 @@ function searchView(q) {
   document.title = `${q} · Трекер Rust`;
   const row = p => `<li><a class="row hit" href="#/p/${p.id}">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div>${p.aka ? `<div class="sub cut">также ${esc(p.aka)}</div>` : ''}</div>${stateHtml(stateOf({ ...p, checked: null }, { label: p.label }))}</a></li>`;
   const { mine, steam, problem } = found;
-  shell('', `<h1>Поиск игрока</h1><br>${findForm(q)}
-    ${mine.length ? `<h2>Уже в трекере</h2><ul class="rows">${mine.map(row).join('')}</ul>` : ''}
-    ${steam.length ? `<h2>Найдены в Steam</h2><p class="dim">Кто сейчас в Rust, стоит первым. Если нужного человека нет, вставьте ссылку на его профиль Steam.</p><ul class="rows">${steam.map(row).join('')}</ul>` : ''}
+  shell('', band('Поиск'), `${findForm(q)}
+    ${mine.length ? `<h2>Уже в трекере</h2><div class="list"><ul class="rows">${mine.map(row).join('')}</ul></div>` : ''}
+    ${steam.length ? `<h2>Найдены в Steam</h2><div class="list"><ul class="rows">${steam.map(row).join('')}</ul></div>` : ''}
     ${problem ? `<br><p class="warn">${esc(problem)}</p>` : !mine.length && !steam.length ? '<p>Никого с таким ником не нашлось. Попробуйте вставить ссылку на профиль Steam.</p>' : ''}`);
 }
 
@@ -208,7 +224,7 @@ function risk(r) {
 // Шкала: где игрок среди остальных. Середина — средний игрок
 function skillHtml(s) {
   const g = rates(s), rows = [['kd', 'K/D', n1(g.kd)], ['acc', 'Точность', `${n0(g.acc * 100)}%`], ['hs', 'В голову', `${n0(g.hs * 100)}%`], ['kph', 'Убийств в час', n1(g.kph)], ['rph', 'Фарм в час', n0(g.rph)], ['bph', 'Стройка в час', n1(g.bph)]].filter(([k]) => g[k] !== undefined);
-  if (!rows.length) return `<section class="card"><h2>Как играет</h2><div class="empty"><b>🔒</b>${Object.keys(s.stats || {}).length ? 'Пока мало данных' : shared || data.hasKey ? 'Статистика скрыта' : '<a href="#/settings">Добавьте ключ Steam</a>'}</div></section>`;
+  if (!rows.length) return `<section class="card"><h2>Как играет</h2><div class="empty">${icon('lock', 24)}${Object.keys(s.stats || {}).length ? 'Пока мало данных' : shared || data.hasKey ? 'Статистика скрыта' : '<a href="#/settings">Добавьте ключ Steam</a>'}</div></section>`;
   return `<section class="card"><h2>Как играет</h2><div class="meters"><div class="meter head"><span></span><span class="ends"><i>слабее</i><i>средний</i><i>сильнее</i></span><span></span></div>${rows.map(([k, name, v]) => {
     const at = Math.round(place(k, g[k])), tone = at >= 75 ? 'strong' : at >= 35 ? 'even' : 'weak';
     return `<div class="meter" data-tip="${esc(`${name}: ${v}\nвыше, чем у ${at}% игроков`)}"><span>${name}</span><span class="scale ${tone}"><i data-wide="${at}"></i></span><b class="num">${v}</b></div>`;
@@ -254,7 +270,7 @@ function habits(r) {
 }
 function habitsHtml(r) {
   const h = habits(r);
-  if (h.played < 3) return `<section class="card"><h2>Когда играет</h2><div class="empty"><b>⏳</b>${r.sessions.length ? 'Мало игр за месяц' : 'Сеансов пока нет'}</div></section>`;
+  if (h.played < 3) return `<section class="card"><h2>Когда играет</h2><div class="empty">${icon('events', 24)}${r.sessions.length ? 'Мало игр за месяц' : 'Сеансов пока нет'}</div></section>`;
   const peak = new Set(Array.from({ length: h.best.len }, (_, i) => (h.best.at + i) % 24)), now = new Date().getHours(), high = Math.max(...h.week), names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
   return `<section class="card"><h2>Когда играет</h2>
     <div class="answers"><div class="yes"><b>${pad(h.best.at)}–${pad(h.best.at + h.best.len)}</b><span>обычно в игре</span></div>${h.quiet.len >= 3 && h.quiet.len < 24 ? `<div><b>${pad(h.quiet.at)}–${pad(h.quiet.at + h.quiet.len)}</b><span>почти никогда</span></div>` : ''}</div>
@@ -266,7 +282,7 @@ function teamHtml(r) {
   const s = r.steam, near = new Set((s?.friends || []).filter(f => f.near).map(f => f.id)), team = [...r.mates.map(m => ({ ...m, on: near.has(m.id) })), ...(s?.friends || []).filter(f => f.near && !r.mates.some(m => m.id === f.id)).map(f => ({ ...f, on: true }))].sort((a, b) => b.on - a.on);
   const rest = (s?.friends || []).filter(f => !f.near && !team.some(m => m.id === f.id));
   const chip = (f, sub) => `<a class="chip ${f.on ? 'live' : ''}" ${shared ? `href="https://steamcommunity.com/profiles/${f.id}" target="_blank" rel="noopener noreferrer"` : `href="#/p/${f.id}"`} data-tip="${esc(`${f.nick}\n${sub}`)}">${face(f)}<span class="cut">${esc(f.nick)}</span>${f.on ? '<span class="dot"></span>' : ''}</a>`;
-  return `<section class="card"><h2>Команда</h2>${team.length ? `<div class="chips">${team.map(m => chip(m, m.on ? 'сейчас вместе на сервере' : `играли вместе ${ago(m.last)}`)).join('')}</div>` : `<div class="empty"><b>${s?.friendsOpen ? '👤' : '🔒'}</b>${!s || (!shared && !data.hasKey) ? 'Нужен ключ Steam' : s.friendsOpen ? 'Вместе ни с кем не замечен' : 'Друзья скрыты'}</div>`}
+  return `<section class="card"><h2>Команда</h2>${team.length ? `<div class="chips">${team.map(m => chip(m, m.on ? 'сейчас вместе на сервере' : `играли вместе ${ago(m.last)}`)).join('')}</div>` : `<div class="empty">${icon(s?.friendsOpen ? 'players' : 'lock', 24)}${!s || (!shared && !data.hasKey) ? 'Нужен ключ Steam' : s.friendsOpen ? 'Вместе ни с кем не замечен' : 'Друзья скрыты'}</div>`}
     ${rest.length ? `<h3>Друзья сейчас в Rust</h3><div class="chips">${rest.slice(0, 12).map(f => chip(f, f.label || 'сервер скрыт')).join('')}</div>` : ''}</section>`;
 }
 const nicksHtml = (list, nick) => `<section class="card"><h2>Ники</h2><div class="nicks">${list.slice(0, 12).map(n => `<span class="${n.nick === nick ? 'now' : ''}" data-tip="${esc(n.nick === nick ? 'сейчас' : n.first ? `с ${date(n.first)}` : '')}">${esc(n.nick)}</span>`).join('')}</div>${list.length > 12 ? `<details><summary>Ещё ${list.length - 12}</summary><div class="nicks">${list.slice(12).map(n => `<span>${esc(n.nick)}</span>`).join('')}</div></details>` : ''}</section>`;
@@ -323,7 +339,7 @@ function dateTicks(from, to) {
   return out.filter(k => (k.t - from) / (to - from) < 0.96);
 }
 // Цвет закреплён за сервером, пока открыта страница: при смене периода он не перекрашивается
-const COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9'], OTHER = '#756c60';
+const COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9'], OTHER = '#6b7180';
 let paints = new Map();
 function paintFor(names) {
   for (const n of [...paints.keys()]) if (!names.includes(n)) paints.delete(n);
@@ -346,7 +362,7 @@ function chartsView() {
   const dress = s => ({ ...s, paint: paints.get(key(s)) || OTHER, dim: !!look.only && key(s) !== look.only });
   const most = servers[0]?.ms || 1, line = x => `<button type="button" class="srv ${x.name === look.only ? 'on' : ''}" data-act="lane" data-key="${esc(x.name)}" aria-pressed="${x.name === look.only}" title="${esc(x.name)}"><i class="key" data-paint="${paints.get(x.name) || OTHER}"></i><span class="cut">${esc(x.name)}</span><b class="num">${hours(x.ms)}</b><span class="fill"><i data-wide="${(x.ms / most * 100).toFixed(1)}" data-paint="${paints.get(x.name) || OTHER}"></i></span></button>`;
   let html = `<div class="split first"><h2>Где и когда играл</h2>${switcher('period', PERIODS, look.days)}</div>`;
-  if (!list.length) html += `<div class="empty"><b>💤</b>Не играл. Последний раз ${ago(all[0].last)}</div>`;
+  if (!list.length) html += `<div class="empty">${icon('events', 24)}Не играл. Последний раз ${ago(all[0].last)}</div>`;
   else {
     let chart;
     if (look.days && look.days <= 30) {
@@ -404,9 +420,10 @@ function playerView(r) {
   const open = p && r.here && r.sessions.find(x => Math.abs(x.start - new Date(p.here.start)) < 1000);
   const st = p ? stateOf({ ...p, last_rust: r.sessions[0]?.last }, p.here) : stateOf({ state: s.presence === 'Main menu' && s.state === 'rust' ? 'menu' : s.state, presence: s.presence }, { label: s.label });
   const g = s ? rates(s) : {}, danger = s && risk(r), nicks = r.nicks.length ? r.nicks : [{ nick }], blocked = '<b class="dim">скрыто</b>';
-  const tile = (big, text, cls = '') => `<div class="tile ${cls}">${big}<span>${text}</span></div>`, more = (title, html) => (html ? `<details class="card more"><summary>${title}</summary>${html}</details>` : '');
-  shell('', `<div class="who">${face({ avatar: s?.avatar || p?.avatar })}<div class="text"><h1>${esc(nick)}</h1>${stateHtml(st)}</div>
-      <div class="links">${p || shared ? '' : '<button class="main" data-act="follow">Следить</button>'}<a class="button" href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer">Steam</a>${shared ? '' : `<button data-act="share">Поделиться</button>${p?.grp ? `<a class="button" href="#/squad/${encodeURIComponent(p.grp)}">${esc(p.grp)}</a>` : ''}`}</div></div>
+  const tile = (big, text, cls = '') => `<div class="tile ${cls}">${big}<span>${text}</span></div>`, more = (title, html) => (html ? `<details class="card more"><summary>${title}${icon('down')}</summary>${html}</details>` : '');
+  const act = (tag, attrs, name, text) => `<${tag} class="act" ${attrs}><i>${icon(name, 18)}</i>${text}</${tag}>`;
+  shell('', `<div class="band person-band"><div class="band-in">${face({ avatar: s?.avatar || p?.avatar })}<div class="band-text"><h1>${esc(nick)}</h1>${stateHtml(st)}</div>
+      <div class="links">${p || shared ? '' : '<button class="main" data-act="follow">Следить</button>'}${act('a', `href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer"`, 'ext', 'Steam')}${shared ? '' : `${act('button', 'data-act="share"', 'copy', 'Поделиться')}${p?.grp ? act('a', `href="#/squad/${encodeURIComponent(p.grp)}"`, 'squads', esc(p.grp)) : ''}`}</div></div></div>`, `
     ${r.problem ? `<p class="warn">${esc(r.problem)}</p>` : ''}
     ${s ? `<div class="tiles">${tile(s.hours === null ? blocked : `<b>${n0(s.hours)}</b>`, 'часов в Rust')}${tile(s.hours2w === null ? p && r.sessions.length ? `<b>${n0(union(r.sessions, Date.now() - 14 * DAY, Date.now()) / HOUR)}</b>` : blocked : `<b>${n0(s.hours2w)}</b>`, 'часов за 2 недели')}${tile(g.kd === undefined ? blocked : `<b>${n1(g.kd)}</b>`, 'K/D')}${tile(`<b><i class="mark">${danger.mark}</i>${danger.level}</b>`, 'риск', `risk ${danger.tone}`)}</div>
       ${danger.why.length ? `<div class="flags">${danger.why.map(w => `<span class="${danger.tone}">${esc(w)}</span>`).join('')}</div>` : ''}` : ''}
@@ -446,12 +463,11 @@ const squadForm = (name = '') => `<form class="stack squad" data-form="follow_ma
 function squadsView() {
   document.title = 'Составы · Трекер Rust';
   const squads = [...Map.groupBy(data.players.filter(p => p.grp), p => p.grp)].sort((a, b) => a[0].localeCompare(b[0], 'ru'));
-  shell('squads', `<h1>Составы</h1><br><p>Соберите вражеский клан или соседей в один состав. Трекер покажет, кто из них сейчас в игре и в какие часы обычно нет никого.</p>
-    ${squads.length ? `<ul class="rows">${squads.map(([name, l]) => {
+  shell('squads', band('Составы', { count: squads.length || '' }), `${squads.length ? `<div class="list"><ul class="rows">${squads.map(([name, l]) => {
       const on = l.filter(p => p.state === 'rust').length;
-      return `<li><a class="row hit nopic" href="#/squad/${encodeURIComponent(name)}"><div class="cut"><div class="name cut">${esc(name)}</div><div class="sub cut">${l.length} ${plural(l.length, 'игрок', 'игрока', 'игроков')}</div></div>${stateHtml({ live: on > 0, text: on ? `В игре ${on} из ${l.length}` : 'Никого в игре', sub: '' })}</a></li>`;
-    }).join('')}</ul>` : ''}
-    <h2>Новый состав</h2>${squadForm()}`);
+      return `<li><a class="row hit nopic" href="#/squad/${encodeURIComponent(name)}"><div class="cut"><div class="name cut">${esc(name)}</div><div class="sub cut">${l.length} ${plural(l.length, 'игрок', 'игрока', 'игроков')}</div></div>${stateHtml({ kind: on ? 'rust' : 'off', pill: on ? `В игре ${on} из ${l.length}` : 'Никого в игре' })}</a></li>`;
+    }).join('')}</ul></div>` : ''}
+    <section class="card narrow"><h2>Новый состав</h2>${squadForm()}</section>`);
 }
 
 // В какие часы в игре хоть кто-то из состава. Считаем по дням, когда записывались уже все
@@ -486,22 +502,21 @@ function squadView(r) {
   if (w.left) raid = `<p class="dim">Нужно хотя бы 3 дня записи. Осталось примерно ${w.left > 48 ? `${Math.ceil(w.left / 24)} дня` : `${w.left} ч`}.</p>`;
   else {
     const all = w.win.len === 24, text = all ? 'Состав почти не играет' : `${pad(w.win.at)}–${pad(w.win.at + w.win.len)}`;
-    raid = `<p class="big">${text}</p><p>${all ? 'За время записи почти никто не заходил в игру.' : w.good ? `В эти часы кто-то из состава был в игре только в ${n0(w.mean * 100)}% случаев.` : `Полностью тихих часов нет. Это самые спокойные, но кто-то был в игре в ${n0(w.mean * 100)}% случаев.`}</p>
-      <div class="hours" id="hours" role="img" aria-label="Как часто в игре хоть кто-то, по часам"></div>
-      <p class="sub">Чем выше столбик, тем чаще в этот час кто-то в игре. Данные за ${w.days} ${plural(w.days, 'день', 'дня', 'дней')}, время ваше.${w.weak ? ' Часть игроков добавлена недавно, поэтому окно может оказаться у́же.' : ''}</p>`;
+    raid = `<p class="big">${text}</p><p class="dim">${all ? 'За месяц почти никто не заходил' : `${w.good ? 'обычно никого нет' : 'самые спокойные часы'}, кто-то в игре в ${n0(w.mean * 100)}% случаев`}</p>
+      <div class="hours" id="hours" role="img" aria-label="Как часто в игре хоть кто-то, по часам"></div>${w.weak ? '<p class="sub">Часть игроков добавлена недавно, окно может быть короче.</p>' : ''}`;
   }
-  shell('squads', `<h1>${esc(r.name)}</h1><br>${stateHtml(on.length ? { live: true, text: `В игре ${on.length} из ${r.members.length}`, sub: on.map(m => m.nick).join(', ') } : { text: 'Никого в игре', sub: last ? `последний вышел ${ago(last)}` : '' })}
-    <h2>Окно для рейда</h2>${raid}
+  shell('squads', band(esc(r.name), { count: r.members.length, lead: stateHtml(on.length ? { kind: 'rust', pill: `В игре ${on.length} из ${r.members.length}`, text: on.map(m => m.nick).join(', ') } : { kind: 'off', pill: 'Никого в игре', text: last ? `последний вышел ${ago(last)}` : '' }) }), `<section class="card"><h2>Когда рейдить</h2>${raid}</section>
     ${blind.length ? `<div class="note"><p>Не вижу, когда играют: ${blind.map(m => `<a href="#/p/${m.steam_id}">${esc(m.nick)}</a>`).join(', ')}. Профили закрыты, и в окне для рейда они не учтены.</p></div>` : ''}
     <h2>Игроки</h2><div id="members" class="members"></div>
-    <h2>Добавить в этот состав</h2>${squadForm(r.name)}`);
+    <section class="card narrow"><h2>Добавить в этот состав</h2>${squadForm(r.name)}</section>`);
   const rank = m => (m.state === 'rust' ? 0 : 1);
   playerRows(document.getElementById('members'), r.members.map(m => ({ ...m, sub: '', ses: by.get(m.id) || [] })).sort((a, b) => rank(a) - rank(b) || new Date(b.last_rust || 0) - new Date(a.last_rust || 0)),
     p => `<button class="plain small" data-act="leave_squad" data-id="${p.id}">Убрать</button>`);
   const box = document.getElementById('hours');
   if (box) {
     const quiet = new Set(Array.from({ length: w.win.len }, (_, i) => (w.win.at + i) % 24)), h0 = new Date().getHours();
-    box.innerHTML = w.share.map((v, h) => `<div class="${quiet.has(h) ? 'quiet' : ''} ${h === h0 ? 'now' : ''}" title="${pad(h)}, кто-то в игре в ${n0(v * 100)}% случаев"><i data-v="${v}"></i><span>${h % 3 ? '' : h}</span></div>`).join('');
+    box.innerHTML = w.share.map((v, h) => `<div class="${quiet.has(h) ? 'quiet' : ''} ${h === h0 ? 'now' : ''}" data-tip="${pad(h)}–${pad(h + 1)}
+кто-то в игре в ${n0(v * 100)}% случаев"><i data-v="${v}"></i><span>${h % 3 ? '' : h}</span></div>`).join('');
     for (const b of box.querySelectorAll('i')) b.style.height = `${Math.max(2, b.dataset.v * 106)}px`;
   }
 }
@@ -510,8 +525,7 @@ function squadView(r) {
 function eventsView(list) {
   document.title = 'События · Трекер Rust';
   const say = e => ({ join: `зашёл в игру${e.text ? `: ${esc(e.text)}` : ', сервер скрыт'}`, leave: `вышел из игры${e.text ? `: ${esc(e.text)}` : ''}`, move: `теперь на сервере ${esc(e.text)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
-  shell('events', `<h1>События</h1><br><p class="dim">Кто зашёл, вышел, сменил сервер или ник, получил бан. Сообщения в Telegram пока не подключены, все события собираются здесь.</p>
-    ${list.length ? `<ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
+  shell('events', band('События'), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
 }
 
 // ---------- Серверы ----------
@@ -523,9 +537,9 @@ function serversView(r) {
   const who = new Map(data.players.map(p => [p.id, p])), now = Date.now(), from = nextDay(now, 1 - r.days);
   const servers = [...Map.groupBy(r.list.filter(s => who.has(s.who)), s => s.label)].map(([name, l]) => ({ name, l, ms: sum(l, from, now), on: data.players.filter(p => p.state === 'rust' && p.here?.label === name) })).sort((a, b) => b.on.length - a.on.length || b.ms - a.ms);
   const shown = servers.slice(0, look.all ? 200 : 12), ticks = dateTicks(from, now);
-  shell('servers', `<div class="split first"><h1>Серверы</h1>${switcher('servers_days', PERIODS.slice(0, 2), r.days)}</div>    ${shown.length ? shown.map(x => `<h2>${esc(x.name)}</h2>${x.on.length ? `<p>${stateHtml({ live: true, text: `Сейчас здесь: ${x.on.map(p => p.nick).join(', ')}`, sub: '' })}</p>` : ''}
-      ${lanes([...Map.groupBy(x.l, s => s.who)].map(([id, l]) => ({ name: `<a href="#/p/${who.get(id).steam_id}">${esc(who.get(id).nick)}</a>`, list: l, ms: sum(l, from, now) })).sort((a, b) => b.ms - a.ms).map(p => ({ ...p, end: hours(p.ms) })), from, now, ticks, ['Игрок', 'Наиграл'])}`).join('') : `<div class="note"><p>За ${r.days} дней никто из ваших игроков не был на серверах.</p></div>`}
-    ${servers.length > 12 ? `<br><button data-act="more_servers">${look.all ? 'Показать только основные' : `Показать все серверы: ${servers.length}`}</button>` : ''}`);
+  shell('servers', band('Серверы', { count: servers.length || '', side: switcher('servers_days', PERIODS.slice(0, 2), r.days) }), `${shown.length ? shown.map(x => `<section class="card"><div class="split first"><h2>${esc(x.name)}</h2>${x.on.length ? pillHtml({ kind: 'rust', pill: `Сейчас: ${x.on.map(p => p.nick).join(', ')}` }) : ''}</div>
+      ${lanes([...Map.groupBy(x.l, s => s.who)].map(([id, l]) => ({ name: `<a href="#/p/${who.get(id).steam_id}">${esc(who.get(id).nick)}</a>`, list: l, ms: sum(l, from, now) })).sort((a, b) => b.ms - a.ms).map(p => ({ ...p, end: hours(p.ms) })), from, now, ticks, ['', ''])}</section>`).join('') : `<div class="note"><p>За ${r.days} дней никто из ваших игроков не был на серверах.</p></div>`}
+    ${servers.length > 12 ? `<button data-act="more_servers">${look.all ? 'Свернуть' : `Показать все: ${servers.length}`}</button>` : ''}`);
   setPlaces(app);
 }
 
@@ -533,11 +547,10 @@ function serversView(r) {
 function killsView() {
   document.title = 'Кто меня убил · Трекер Rust';
   const have = new Map(data.players.map(p => [p.steam_id, p]));
-  shell('kills', `<h1>Кто меня убил</h1><br>
-    <p>Rust пишет в свой лог ник и SteamID каждого, кто вас убил. Выберите этот файл, и вы сможете открыть профиль любого убийцы.</p>
+  shell('kills', band('Кто меня убил', { count: kills?.length || '' }), `<section class="card"><p>Rust пишет в свой лог ник и SteamID каждого, кто вас убил. Выберите этот файл, и вы сможете открыть профиль любого убийцы.</p>
     <p class="dim">Где искать: Steam → Библиотека → правой кнопкой на Rust → Управление → Просмотреть локальные файлы → output_log.txt. Файл читается прямо в браузере и никуда не отправляется. Rust начинает лог заново при каждом запуске игры.</p>
-    <label class="button"><input id="log" type="file" accept=".txt" hidden>Выбрать output_log.txt</label><br><br>
-    ${kills ? kills.length ? `<table><thead><tr><th>Ник</th><th>Убил вас</th><th></th></tr></thead><tbody>${kills.map(k => `<tr><td>${esc(k.nick)}<div class="sub num">${k.id}</div></td><td class="num">${k.n} ${plural(k.n, 'раз', 'раза', 'раз')}</td><td class="end">${have.has(k.id) ? `<a href="#/p/${k.id}">Профиль</a>` : `<a href="#/p/${k.id}">Профиль</a> <button data-act="add_killer" data-id="${k.id}">Записывать историю</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="note"><p>В этом файле нет смертей от игроков.</p></div>' : ''}`);
+    <label class="button"><input id="log" type="file" accept=".txt" hidden>Выбрать output_log.txt</label></section>
+    ${kills ? kills.length ? `<section class="card"><table><thead><tr><th>Ник</th><th>Убил вас</th><th></th></tr></thead><tbody>${kills.map(k => `<tr><td>${esc(k.nick)}<div class="sub num">${k.id}</div></td><td class="num">${k.n} ${plural(k.n, 'раз', 'раза', 'раз')}</td><td class="end">${have.has(k.id) ? `<a href="#/p/${k.id}">Профиль</a>` : `<a href="#/p/${k.id}">Профиль</a> <button data-act="add_killer" data-id="${k.id}">Записывать историю</button>`}</td></tr>`).join('')}</tbody></table></section>` : '<div class="note"><p>В этом файле нет смертей от игроков.</p></div>' : ''}`);
 }
 async function readLog(file) {
   const found = new Map();
@@ -554,16 +567,15 @@ function settingsView() {
   document.title = 'Настройки · Трекер Rust';
   const verdict = !data.hasKey ? '' : !data.addrTotal ? 'Пока никто из ваших игроков не был в Rust, проверить нечего.'
     : data.addrSeen ? `Steam показал сервер в ${data.addrSeen} из ${data.addrTotal} проверок.` : `Steam ни разу не показал сервер за ${data.addrTotal} ${plural(data.addrTotal, 'проверку', 'проверки', 'проверок')}.`;
-  shell('settings', `<h1>Настройки</h1>
-    <h2>Ключ Steam</h2>
+  shell('settings', band('Настройки'), `<section class="card"><h2>Ключ Steam</h2>
     <p>С ключом трекер спрашивает у Steam, на каком сервере играет человек, и показывает онлайн серверов, часы в Rust, убийства и смерти. Без ключа видно только, что он в Rust.</p>
     <p class="dim">Ключ бесплатный: <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>. В поле домена впишите любое имя. Сохранённый ключ сайт больше никому не показывает.</p>
     ${verdict ? `<div class="note"><p>Ключ сохранён. ${verdict}</p></div>` : ''}
     <form class="bar" data-form="steam_key"><label class="grow">${data.hasKey ? 'Новый ключ' : 'Ключ'}<input name="key" type="password" autocomplete="off" spellcheck="false" required></label><button class="main">Сохранить ключ</button>${data.hasKey ? '<button type="button" class="plain" data-act="drop_key">Удалить ключ</button>' : ''}</form>
-    <h2>Telegram</h2><p>Пока это заглушка: сообщения никуда не отправляются. Все события собираются на странице <a href="#/events">«События»</a>.</p><p class="dim">Отметьте в профилях нужных игроков галочку «Сообщать в Telegram». Когда подключим бота, он начнёт писать о них.</p><button disabled>Подключить бота: скоро</button>
-    <h2>Пароль</h2><p>После смены пароля все устройства, кроме этого, выйдут из трекера.</p>
+    </section><section class="card"><h2>Telegram</h2><p>Пока это заглушка: сообщения никуда не отправляются. Все события собираются на странице <a href="#/events">«События»</a>.</p><p class="dim">Отметьте в профилях нужных игроков галочку «Сообщать в Telegram». Когда подключим бота, он начнёт писать о них.</p><button disabled>Подключить бота: скоро</button>
+    </section><section class="card"><h2>Пароль</h2><p>После смены пароля все устройства, кроме этого, выйдут из трекера.</p>
     <form class="bar" data-form="password"><label class="grow">Новый пароль, не короче 10 символов<input name="password" type="password" minlength="10" autocomplete="new-password" required></label><button>Сменить пароль</button></form>
-    <br><button class="plain" data-act="logout">Выйти на этом устройстве</button>`);
+    </section><button data-act="logout">Выйти на этом устройстве</button>`);
 }
 
 // ---------- Работа страницы ----------
@@ -573,21 +585,21 @@ async function render() {
   const mine = ++turn, [tab, id] = route();
   shared = tab === 'r';
   if (shared) {
-    app.innerHTML = '<p class="dim"><br>Загрузка…</p>';
+    app.innerHTML = '<p class="wait dim">Загрузка…</p>';
     try { const r = await call('shared', { token: id }); if (mine === turn) playerView(r); }
     catch (e) { if (mine === turn) app.innerHTML = `<div class="login"><h1>Отчёт не открылся</h1><p>${esc(e.message)}</p></div>`; }
     return;
   }
   if (tab === 'setup' || !token) return loginView();
   try {
-    if (!data) { app.innerHTML = '<p class="dim"><br>Загрузка…</p>'; data = await call('overview'); }
+    if (!data) { app.innerHTML = '<p class="wait dim">Загрузка…</p>'; data = await call('overview'); }
     if (tab === 'p') { app.querySelector('main')?.setAttribute('aria-busy', 'true'); const p = await call('profile', { id }); if (mine === turn) playerView(p); }
     else if (tab === 'squad') { const r = await call('squad', { name: decodeURIComponent(id || '') }); if (mine === turn) squadView(r); }
     else if (tab === 'servers') { look.all = false; const r = await call('servers', { days: played?.days || 7 }); if (mine === turn) serversView(r); }
     else if (tab === 'events') { const l = await call('events'); if (mine === turn) eventsView(l); }
     else if (tab === 'search') {
       const q = decodeURIComponent(id || '');
-      shell('', `<h1>Поиск игрока</h1><br>${findForm(q)}<p class="dim">Ищу в Steam…</p>`);
+      shell('', band('Поиск'), `${findForm(q)}<p class="dim">Ищу в Steam…</p>`);
       const r = await call('search', { q });
       if (mine !== turn) return;
       if (r.open) {
@@ -599,7 +611,7 @@ async function render() {
     else if (mine === turn) (views[tab] || playersView)();
   } catch (e) {
     if (mine !== turn || !token) return;
-    if (data) shell('', `<h1>Не получилось открыть</h1><br><p>${esc(e.message)}</p>`);
+    if (data) shell('', band('Не получилось открыть'), `<p>${esc(e.message)}</p>`);
     else app.innerHTML = `<div class="login"><h1>Не получилось загрузить</h1><p>${esc(e.message)}</p><button data-act="retry">Повторить</button></div>`;
   }
 }
@@ -639,6 +651,7 @@ const acts = {
     toast('Ссылка на отчёт скопирована. Откроется без пароля и проработает 3 дня');
   },
   async unlink() { if (!confirm('Отвязать историю серверов от этого профиля Steam?')) return; await call('unlink', { id: current.player.id }); data = await call('overview'); await render(); toast('Отвязано'); },
+  more() { const m = document.getElementById('more'); m.hidden = !m.hidden; },
   async leave_squad(b) { await call('leave_squad', { id: b.dataset.id }); data = await call('overview'); if (squad.members.length > 1) await render(); else location.hash = '#/squads'; },
   period(b) { look.days = Number(b.dataset.v); look.all = false; chartsView(); },
   lane(b) { look.only = look.only === b.dataset.key ? null : b.dataset.key; chartsView(); },
