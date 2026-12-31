@@ -1,6 +1,7 @@
 // Трекер игроков Rust: поиск и профили игроков, данные для сайта, проверка по расписанию.
 import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, saveSetting, setPassword, setting, sha, sql, str } from "./core.ts";
 import { deepCheck } from "./deep.ts";
+import { hasLive, hereNow, historyJob, infoOf, link, linkPlayers, liveCheck, loadPerson, together } from "./live.ts";
 import { type Happened, note, presence as presenceEvents, sendToTelegram } from "./events.ts";
 import { banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
@@ -28,7 +29,9 @@ async function poll(manual: boolean) {
     } catch (e) { problems.add((e as Error).message); }
   }
 
-  const players = await sql`select id, steam_id, nick, avatar, notify, told, bans from tracker.players`;
+  await liveCheck(problems, now);
+  const here = await hereNow(now);
+  const players = await sql`select id, steam_id, nick, avatar, notify, told, bans, person from tracker.players`;
   let steam = new Map<string, Steam>();
   if (players.length) { try { steam = await steamInfo(players.map((p) => p.steam_id), key, problems); } catch (e) { problems.add((e as Error).message); } }
 
@@ -41,10 +44,12 @@ async function poll(manual: boolean) {
     await sql`insert into tracker.nicks (player_id, nick, first, last) values (${p.id}, ${nick}, ${now}, ${now}) on conflict (player_id, nick) do update set last = excluded.last`;
     let state = stateOf(st);
     let presence = "", session: Awaited<ReturnType<typeof keepSession>> | null = null;
+    if (state === "rust") { inRust++; if (st.addr) withAddr++; }
+    // Сервер видит игрока, даже если в Steam он невидимка или скрыл игру
+    const at = p.person ? here.get(String(p.person)) : undefined;
+    if (at?.addr) { state = "rust"; st.addr ||= at.addr; }
     if (state === "rust") {
-      inRust++;
-      presence = await presenceOf(p.steam_id);
-      if (st.addr) withAddr++;
+      if (st.game === RUST) presence = await presenceOf(p.steam_id);
       if (presence === "Main menu" && !st.addr) state = "menu";
       else session = await keepSession(p.id, st.addr, presence, servers as unknown as Args[], key, now);
     }
@@ -67,6 +72,7 @@ async function poll(manual: boolean) {
     const [a, b] = ((await setting("addr_stats")) ?? "0:0").split(":").map(Number);
     await saveSetting("addr_stats", `${a + withAddr}:${b + inRust}`);
   }
+  await linkPlayers(problems, now);
   await saveSetting("problems", JSON.stringify([...problems]));
   await saveSetting("last_poll", now.toISOString());
   await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;
@@ -121,6 +127,12 @@ const one = async (id: unknown) => {
   return p;
 };
 
+// Где игрок сейчас: список сервера точнее, иначе то, что показал Steam
+const hereSql = sql`(select json_build_object('label', label, 'place', place, 'start', start) from (
+  (select n.name as label, n.addr as place, v.start, 0 as o from tracker.visits v join tracker.venues n on n.id = v.venue where v.person = p.person and v.stop is null and v.seen > now() - interval '10 minutes' order by v.start desc limit 1)
+  union all select s.label, s.place, s.start, 1 from tracker.sessions s where s.id = p.session_id order by o limit 1) h)`;
+const since = sql`case when p.person is null then p.created else least(p.created, now() - interval '88 days') end`;
+
 async function profileOf(id: string) {
   if (!/^7656119\d{10}$/.test(id)) throw new Bad("Игрок не найден", 404);
   const [cached] = await sql`select data from tracker.profiles where steam_id = ${id} and at > now() - interval '10 minutes'`;
@@ -140,24 +152,26 @@ async function profileOf(id: string) {
     steam = { ...steam, state: stateOf(steam), label: label(steam.addr),
       friends: steam.friends.map((f: { addr: string }) => ({ ...f, label: label(f.addr), near: !!steam.addr && f.addr === steam.addr })).sort((a: { near: boolean; addr: string }, b: { near: boolean; addr: string }) => Number(b.near) - Number(a.near) || Number(!!b.addr) - Number(!!a.addr)).slice(0, 40) };
   }
-  const [p] = await sql`select id, steam_id, nick, grp, note, notify, avatar, is_public, state, presence, session_id, created, checked from tracker.players where steam_id = ${id}`;
+  const [p] = await sql`select id, steam_id, nick, grp, note, notify, avatar, is_public, state, presence, session_id, created, checked, person, person_how, ${since} as since, ${hereSql} as here from tracker.players p where steam_id = ${id}`;
   if (!p) {
     if (!steam) throw new Bad(problem, 502);
-    return { now: new Date(), problem, steam, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), sessions: [], days: [], mates: [] };
+    return { now: new Date(), problem, steam, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), sessions: [], days: [], mates: [], pals: [], info: null, live: hasLive() };
   }
   if (steam) await rememberNicks(p.id, steam.nicks);
-  const [nicks, sessions, log, mates] = await Promise.all([
-    sql`select nick, first from tracker.nicks where player_id = ${p.id} order by first desc`,
-    sql`select id, place, label, start, last from tracker.sessions where player_id = ${p.id} order by last desc, id desc limit 1000`,
+  const [nicks, sessions, log, mates, pals, info] = await Promise.all([
+    sql`select nick, min(first) as first from (select nick, first from tracker.nicks where player_id = ${p.id} union all select nick, first from tracker.people where id = ${p.person}) q group by nick order by min(first) desc nulls last limit 40`,
+    sql`select id, place, label, start, last from tracker.timeline where player_id = ${p.id} order by last desc, id desc limit 1500`,
     sql`select day::text, base, data from tracker.stats_log where player_id = ${p.id} order by day desc limit 31`,
     sql`select steam_id as id, nick, avatar, first, last, minutes from tracker.mates where player_id = ${p.id} order by minutes desc, last desc limit 30`,
+    p.person ? together(p.person) : [],
+    infoOf(p.person),
   ]);
   // Прирост за день: счётчики на конец дня минус счётчики на конец прошлого записанного дня
   const days = log.slice(0, 30).map((d, i) => {
     const from = log[i + 1]?.data ?? d.base;
     return { day: d.day, grown: Object.fromEntries(Object.entries(d.data as Record<string, number>).map(([k, v]) => [k, v - (from[k] ?? 0)]).filter(([, v]) => (v as number) > 0)) };
   });
-  return { now: new Date(), problem, steam, player: p, nicks, sessions, days, mates };
+  return { now: new Date(), problem, steam, player: p, nicks, sessions, days, mates, pals, info, live: hasLive() };
 }
 
 // Кто-то уже есть в базе: только переносим в состав. Нового добавляем вместе с известными никами
@@ -178,23 +192,28 @@ async function addPlayer(st: Steam, grp: string) {
 const actions: Record<string, (a: Args) => Promise<unknown>> = {
   async overview() {
     const [players, recent, nicks, servers, s] = await Promise.all([
-      sql`select p.id, p.steam_id, p.nick, p.grp, p.avatar, p.is_public, p.state, p.presence, p.checked, p.session_id, (select max(last) from tracker.sessions where player_id = p.id) as last_rust from tracker.players p`,
-      sql`select id, player_id, place, label, start, last from tracker.sessions where last > now() - interval '7 days' order by start`,
+      sql`select p.id, p.steam_id, p.nick, p.grp, p.avatar, p.is_public, p.state, p.presence, p.checked, p.person, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p`,
+      sql`select id, player_id, place, label, start, last from tracker.timeline where last > now() - interval '7 days' order by start`,
       sql`select player_id, nick from tracker.nicks`,
-      sql`select id, name, host, port, ip, up, online, slots, checked from tracker.servers order by id`,
+      sql`select s.id, s.name, s.host, s.port, s.ip, s.up, s.online, s.slots, s.checked, s.venue, v.checked as listed, v.back_to from tracker.servers s left join tracker.venues v on v.id = s.venue order by s.id`,
       sql`select k, v from tracker.settings where k in ('last_poll', 'problems', 'addr_stats', 'steam_key')`,
     ]);
     const o = Object.fromEntries(s.map((x) => [x.k, x.v]));
     const [seen, total] = (o.addr_stats ?? "0:0").split(":").map(Number);
-    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, addrSeen: seen, addrTotal: total, players, recent, nicks, servers };
+    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, nicks, servers };
   },
   // Поиск: сначала свои игроки (и их старые ники), потом люди из Steam; кто сейчас в Rust, выше
   async search(a) {
     const q = str(a.q, 200);
     if (/^\d{17}$|steamcommunity\.com\//i.test(q)) return { open: (await resolveSteam(q)).id };
     if (q.length < 2) throw new Bad("Введите хотя бы 2 символа ника");
-    const mine = await sql`select p.steam_id as id, p.nick, p.avatar, p.state, coalesce((select label from tracker.sessions where id = p.session_id), '') as label, (select string_agg(n.nick, ', ' order by n.first desc) from tracker.nicks n where n.player_id = p.id and n.nick <> p.nick) as aka
-      from tracker.players p where strpos(lower(p.nick), lower(${q})) > 0 or exists (select 1 from tracker.nicks n where n.player_id = p.id and strpos(lower(n.nick), lower(${q})) > 0) order by p.nick limit 20`;
+    const mine = await sql`select p.steam_id as id, p.nick, p.avatar, p.state, coalesce(${hereSql}->>'label', '') as label, (select string_agg(n.nick, ', ' order by n.first desc) from tracker.nicks n where n.player_id = p.id and n.nick <> p.nick) as aka
+      from tracker.players p where strpos(lower(p.nick), lower(${q})) > 0 or exists (select 1 from tracker.nicks n where n.player_id = p.id and strpos(lower(n.nick), lower(${q})) > 0) or exists (select 1 from tracker.people n where n.id = p.person and strpos(lower(n.nick), lower(${q})) > 0) order by p.nick limit 20`;
+    // Те, кого трекер видел на ваших серверах, в том числе под старыми никами
+    const there = await sql`with hit as (select id, max(last) as last, bool_or(lower(nick) = lower(${q})) as same, (array_agg(nick order by last desc))[1] as found from tracker.people where strpos(lower(nick), lower(${q})) > 0 group by id order by same desc, last desc limit 30)
+      select h.id, h.last, h.found, (select nick from tracker.people where id = h.id order by last desc limit 1) as nick,
+        (select n.name from tracker.visits v join tracker.venues n on n.id = v.venue where v.person = h.id and v.stop is null and v.seen > now() - interval '10 minutes' limit 1) as label
+      from hit h where not exists (select 1 from tracker.players p where p.person = h.id) order by h.same desc, h.last desc`;
     const own = new Set(mine.map((p) => p.id));
     let found: Awaited<ReturnType<typeof searchSteam>> = [], problem = "";
     try { found = (await searchSteam(q)).filter((p) => !own.has(p.id)); } catch (e) { problem = (e as Error).message; }
@@ -205,7 +224,7 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
       const st = live.get(p.id);
       return { ...p, state: st ? stateOf(st) : "new", label: label(st?.addr ?? "") };
     }).sort((x, y) => Number(y.state === "rust") - Number(x.state === "rust"));
-    return { mine, steam, problem };
+    return { mine, steam, there, problem };
   },
   profile: (a) => profileOf(str(a.id, 17)),
   async follow(a) {
@@ -226,12 +245,64 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
     if (added) await poll(true);
     return { added, moved: found.length - added, bad };
   },
+  // Кто сейчас на сервере
+  async server(a) {
+    const [s] = await sql`select s.id, s.name, s.ip, s.port, s.up, s.online, s.slots, s.venue, v.checked, v.back_to from tracker.servers s left join tracker.venues v on v.id = s.venue where s.id = ${num(a.id)}`;
+    if (!s) throw new Bad("Такого сервера в трекере нет", 404);
+    const list = !s.venue ? [] : await sql`select v.person as id, v.start, (select nick from tracker.people where id = v.person order by last desc limit 1) as nick, p.steam_id, p.grp, m.mins, m.days
+      from tracker.visits v left join tracker.players p on p.person = v.person
+      cross join lateral (select round(sum(extract(epoch from coalesce(x.stop, x.seen) - x.start)) / 60)::int as mins, count(distinct x.start::date)::int as days from tracker.visits x where x.person = v.person and x.venue = v.venue and x.start > now() - interval '30 days') m
+      where v.venue = ${s.venue} and v.stop is null and v.seen > now() - interval '10 minutes' order by m.mins desc`;
+    return { now: new Date(), live: hasLive(), server: s, list };
+  },
+  // Игрок с сервера, у которого Steam пока неизвестен
+  async person(a) {
+    const id = str(a.id, 15);
+    if (!/^\d+$/.test(id)) throw new Bad("Игрок не найден", 404);
+    const [tracked] = await sql`select steam_id from tracker.players where person = ${id}`;
+    if (tracked) return { open: tracked.steam_id };
+    let problem = "";
+    if (hasLive()) await loadPerson(id, 3).catch((e) => { console.error(e); problem = "Не удалось обновить историю игрока, показываю сохранённое"; });
+    const [nicks, sessions, pals, info] = await Promise.all([
+      sql`select nick, first, last from tracker.people where id = ${id} order by last desc limit 40`,
+      sql`select v.venue || '-' || extract(epoch from v.start)::bigint as id, coalesce(n.addr, '') as place, coalesce(n.name, '') as label, v.start, coalesce(v.stop, v.seen) as last, v.stop is null and v.seen > now() - interval '10 minutes' as open from tracker.visits v left join tracker.venues n on n.id = v.venue where v.person = ${id} order by v.start desc limit 1500`,
+      together(id), infoOf(id)]);
+    if (!nicks.length) throw new Bad("Игрок не найден", 404);
+    return { now: new Date(), id, problem, nicks, sessions, pals, info, since: new Date(Date.now() - 88 * 86_400_000) };
+  },
+  // Ищем Steam игрока: тот же ник и тот же сервер прямо сейчас. Или владелец сам дал ссылку
+  async person_steam(a) {
+    const id = str(a.id, 15), given = str(a.steam, 200);
+    if (!/^\d+$/.test(id)) throw new Bad("Игрок не найден", 404);
+    let st: Steam | undefined;
+    if (given) st = await resolveSteam(given);
+    else {
+      const [p] = await sql`select q.nick, n.addr from tracker.people q left join tracker.visits v on v.person = q.id and v.stop is null and v.seen > now() - interval '10 minutes' left join tracker.venues n on n.id = v.venue where q.id = ${id} order by q.last desc limit 1`;
+      if (!p) throw new Bad("Игрок не найден", 404);
+      if (!p.addr) throw new Bad("Сейчас его нет на сервере. Автоматически найти Steam можно, только пока он играет");
+      const found = await searchSteam(p.nick), live = await steamInfo(found.map((f) => f.id), await setting("steam_key"), new Set());
+      const hit = [...live.values()].filter((x) => x.addr === p.addr && str(x.nick, 64).toLowerCase() === p.nick.toLowerCase());
+      if (hit.length !== 1) throw new Bad("Не нашёл: профиль закрыт, ник в Steam другой или Steam не показывает его сервер");
+      st = hit[0];
+    }
+    await addPlayer(st, "");
+    const [p] = await sql`select id from tracker.players where steam_id = ${st.id}`;
+    if (!await link(p.id, id, given ? "hand" : "nick")) throw new Bad("Этот игрок уже привязан к другому Steam");
+    await poll(true);
+    return { id: st.id };
+  },
+  async unlink(a) {
+    const p = await one(a.id);
+    await sql`update tracker.players set person_not = person, person = null, person_how = '' where id = ${p.id}`;
+    await sql`delete from tracker.guesses where player_id = ${p.id}`;
+    return {};
+  },
   async leave_squad(a) { const p = await one(a.id); await sql`update tracker.players set grp = '' where id = ${p.id}`; return {}; },
   async squad(a) {
     const grp = str(a.name, 40);
-    const members = await sql`select id, steam_id, nick, avatar, is_public, state, presence, session_id, checked, created, (select max(last) from tracker.sessions where player_id = p.id) as last_rust from tracker.players p where grp = ${grp} order by nick`;
+    const members = await sql`select id, steam_id, nick, avatar, is_public, state, presence, person, checked, ${since} as since, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p where grp = ${grp} order by nick`;
     if (!grp || !members.length) throw new Bad("В этом составе никого нет", 404);
-    const sessions = await sql`select id, player_id, place, label, start, last from tracker.sessions where player_id in ${sql(members.map((m) => m.id))} and last > now() - interval '28 days' order by start`;
+    const sessions = await sql`select id, player_id, place, label, start, last from tracker.timeline where player_id in ${sql(members.map((m) => m.id))} and last > now() - interval '28 days' order by start`;
     return { now: new Date(), name: grp, members, sessions };
   },
   async events() {
@@ -292,7 +363,7 @@ Deno.serve(async (req) => {
     const cron = req.headers.get("x-cron");
     if (cron) {
       if (!same(cron, (await setting("cron_secret")) ?? "")) throw new Bad("Нет доступа", 401);
-      await poll(false);
+      if (a.job === "history") await historyJob(); else await poll(false);
       return send({ ok: true });
     }
     if (a.action === "setup") { // один раз: владелец по одноразовой ссылке задаёт пароль
