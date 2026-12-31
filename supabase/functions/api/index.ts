@@ -1,7 +1,7 @@
 // Трекер игроков Rust: поиск и профили игроков, данные для сайта, проверка по расписанию.
 import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, saveSetting, setPassword, setting, sha, sql, str } from "./core.ts";
 import { record } from "./deep.ts";
-import { findPerson, forget, type Guess, hasLive, hereNow, link, linkPlayers, liveCheck } from "./live.ts";
+import { findPerson, forget, guessesFor, hasLive, hereNow, link, linkPlayers, liveCheck, personFrom } from "./live.ts";
 import { type Happened, note, presence as presenceEvents, sendToTelegram } from "./events.ts";
 import { aliases, banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
@@ -151,7 +151,7 @@ async function profileOf(id: string) {
     steam = { ...steam, state: stateOf(steam), label: label(steam.addr),
       friends: steam.friends.map((f: { addr: string }) => ({ ...f, label: label(f.addr), near: !!steam.addr && f.addr === steam.addr })).sort((a: { near: boolean; addr: string }, b: { near: boolean; addr: string }) => Number(b.near) - Number(a.near) || Number(!!b.addr) - Number(!!a.addr)).slice(0, 40) };
   }
-  const [p] = await sql`select id, steam_id, nick, grp, note, notify, avatar, is_public, state, presence, session_id, created, checked, person, person_how, visits_at, ${since} as since, ${hereSql} as here from tracker.players p where steam_id = ${id}`;
+  const [p] = await sql`select id, steam_id, nick, grp, note, notify, avatar, is_public, state, presence, session_id, created, checked, person, person_how, ${since} as since, ${hereSql} as here from tracker.players p where steam_id = ${id}`;
   if (!p) {
     if (!steam) throw new Bad(problem, 502);
     return { now: new Date(), problem, steam, player: null, nicks: steam.nicks.map((n: { nick: string; at: string }) => ({ nick: n.nick, first: n.at })), places: [], sessions: [], days: [], mates: [], live: hasLive() };
@@ -161,7 +161,6 @@ async function profileOf(id: string) {
   if (fresh) await record(p.id, fresh);
   const live = new Set<string>();
   if (p.person) await liveCheck(live, new Date(), p.id);
-  else if (!p.visits_at || Date.now() - p.visits_at.getTime() > 6 * 3_600_000) { await findPerson(p.id).catch((e) => console.error(e)); }
   problem ||= [...live][0] ?? "";
   Object.assign(p, (await sql`select person, person_how, ${since} as since, ${hereSql} as here from tracker.players p where id = ${p.id}`)[0]);
   const [nicks, list, log, mates] = await Promise.all([
@@ -257,16 +256,19 @@ const actions: Record<string, (a: Args) => Promise<unknown>> = {
     return { now: new Date(), days, ...pack(await sql`select player_id, place, label, start, last from tracker.timeline where last > now() - make_interval(days => ${days}) and label <> '' order by start desc limit 20000`) };
   },
   // Кто из людей с таким же ником может быть этим игроком
-  async guesses(a) { const p = await one(a.id); return p.person ? { list: [] } : { list: await findPerson(p.id) }; },
+  async guesses(a) {
+    const p = await one(a.id), list = p.person ? [] : await guessesFor(p.id, a.again === true);
+    return { list, linked: !!(await one(a.id)).person };
+  },
   async link(a) {
-    const p = await one(a.id), person = str(a.person, 15);
-    if (!/^\d+$/.test(person)) throw new Bad("Игрок не найден", 404);
-    if (!await link(p.id, person, "hand")) throw new Bad("Эта история уже привязана к другому игроку");
+    const p = await one(a.id), person = await personFrom(str(a.person, 300));
+    if (!await link(p.id, person, "hand")) throw new Bad("Этот аккаунт уже привязан к другому игроку в трекере");
     return {};
   },
   async unlink(a) {
     const p = await one(a.id);
     await sql`update tracker.players set person_not = person, person = null, person_how = '', visits_at = now() where id = ${p.id}`;
+    await sql`delete from tracker.profiles where steam_id = ${`guess:${p.id}`}`;
     await sql`delete from tracker.guesses where player_id = ${p.id}`;
     await forget(p.person);
     return {};

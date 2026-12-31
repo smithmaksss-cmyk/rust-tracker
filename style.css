@@ -190,3 +190,11 @@ button.lane.on { background: var(--raise); }
   .lanes.tight .lane.top .right { visibility: hidden; }
 }
 @media (max-width: 560px) { .split.first { flex-direction: column; align-items: start; gap: 8px; } .switch { margin-left: -10px; } .switch button { padding: 0 10px; font-size: 14px; } }
+.pick { margin-top: 24px; padding: 20px; }
+.pick h2 { margin: 0 0 8px; }
+.pick .bar { margin: 20px 0 12px; }
+.row.guess { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 0; }
+.row.guess .sub { overflow-wrap: anywhere; }
+.on { color: var(--live); }
+.button.plain { background: none; border-color: transparent; color: var(--dim); }
+@media (max-width: 560px) { .row.guess { grid-template-columns: minmax(0, 1fr); } .pick { padding: 16px; } }

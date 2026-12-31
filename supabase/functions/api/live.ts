@@ -1,5 +1,5 @@
 // История игрока на серверах: сеансы, серверы, ники. Хранится только для тех, кого добавили в трекер по Steam.
-import { sql, str } from "./core.ts";
+import { Bad, sql, str } from "./core.ts";
 import { each } from "./steam.ts";
 
 const API = "https://api.battlemetrics.com";
@@ -102,40 +102,61 @@ export async function link(playerId: string, person: string, how: string) {
 }
 const plain = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
-export type Guess = { id: string; nick: string; last: string; nicks: number; ok: number; seen: number; servers: string[] };
+export type Guess = { id: string; nick: string; also: string[]; last: string; now: boolean; nicks: number; ok: number; seen: number; hours2w: number; servers: string[]; old: boolean; score: number };
 // Steam помнит, когда человек менял ники. Берём людей с таким же ником и смотрим, менялся ли их ник на серверах в те же дни
 async function lookAlike(playerId: string): Promise<Guess[]> {
   const known = (await sql`select nick, first from tracker.nicks where player_id = ${playerId} order by first`).map((n, i, all) => ({ nick: plain(n.nick), raw: String(n.nick), from: n.first.getTime(), to: all[i + 1]?.first.getTime() ?? Infinity }));
-  const [{ skip }] = await sql`select person_not as skip from tracker.players where id = ${playerId}`;
+  const [p] = await sql`select person_not, (select data->'hours2w' from tracker.profiles where steam_id = p.steam_id) as hours from tracker.players p where id = ${playerId}`;
+  const taken = new Set((await sql`select person from tracker.players where person is not null`).map((x) => String(x.person)));
   const found = new Map<string, string>();
   for (const n of known.slice(-5).reverse()) {
-    if (plain(n.raw).length < 2 || left < 40) continue;
+    if (n.nick.length < 2 || left < 40) continue;
     const r = await get(`/players?filter[search]=${encodeURIComponent(`"${n.raw.replaceAll('"', " ")}"`)}&page[size]=100`);
-    r.data.filter((x: Json) => plain(x.attributes.name) === n.nick && x.id !== String(skip)).sort((a: Json, b: Json) => (a.attributes.updatedAt < b.attributes.updatedAt ? 1 : -1)).slice(0, 5).forEach((x: Json) => found.set(x.id, x.attributes.name));
+    r.data.filter((x: Json) => plain(x.attributes.name) === n.nick && x.id !== String(p.person_not) && !taken.has(x.id)).sort((a: Json, b: Json) => (a.attributes.updatedAt < b.attributes.updatedAt ? 1 : -1)).slice(0, 8).forEach((x: Json) => found.set(x.id, x.attributes.name));
   }
-  const out: Guess[] = [];
-  await each([...found].slice(0, 14), 5, async ([id, nick]) => {
+  const out: Guess[] = [], now = Date.now(), steamHours = Number(p.hours) || 0;
+  await each([...found].slice(0, 24), 6, async ([id, nick]) => {
     const r = await get(`/players/${id}/relationships/sessions?page[size]=100&include=server&fields[server]=name`), rust = new Map<string, string>(r.included.filter(isRust).map((s: Json) => [s.id, s.attributes.name]));
-    const list = rowsOf(r.data).filter((x) => rust.has(x.v)), right = new Set<string>();
-    let seen = 0, ok = 0;
+    const list = rowsOf(r.data).filter((x) => rust.has(x.v)), right = new Set<string>(), at = new Map<string, number>();
+    let seen = 0, ok = 0, recent = 0;
     for (const x of list) {
-      const t = Date.parse(x.s), n = known.find((k) => t >= k.from && t < k.to);
+      const t = Date.parse(x.s), len = Math.min((x.e ? Date.parse(x.e) : now) - t, BROKEN), n = known.find((k) => t >= k.from && t < k.to);
+      at.set(x.v, (at.get(x.v) ?? 0) + len);
+      if (now - t < 14 * 24 * HOUR) recent += len;
       if (!n) continue;
       seen++;
       if (plain(x.n) === n.nick) { ok++; right.add(n.nick); }
     }
-    if (list.length) out.push({ id, nick, last: list[0].e ?? new Date().toISOString(), nicks: right.size, ok, seen, servers: [...new Set(list.map((x) => rust.get(x.v)!))].slice(0, 3) });
+    if (!list.length) return;
+    const last = list[0].e ?? new Date(now).toISOString(), days = (now - Date.parse(last)) / (24 * HOUR), hours2w = Math.round(recent / HOUR), old = plain(nick) !== known.at(-1)?.nick;
+    // Чем больше совпадений, тем выше в списке: ники в свои дни, свежесть, похожие часы за две недели
+    const score = (right.size >= 2 ? 100 + right.size * 10 : 0) + (old ? 0 : 10) + (seen >= 5 ? 30 * ok / seen : 0) + (days < 3 ? 15 : days < 14 ? 10 : days < 60 ? 5 : 0) + (steamHours && hours2w ? 20 * Math.min(steamHours, hours2w) / Math.max(steamHours, hours2w) : 0);
+    out.push({ id, nick, also: [...new Set(list.map((x) => x.n))].filter((n) => plain(n) !== plain(nick)).slice(0, 4), last, now: !list[0].e, nicks: right.size, ok, seen, hours2w, servers: [...at].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => rust.get(v)!), old, score });
   });
-  return out.sort((a, b) => b.nicks - a.nicks || b.ok - a.ok);
+  return out.sort((a, b) => b.score - a.score);
 }
 // Уверены, если в свои дни совпали хотя бы два разных ника и второго такого человека нет
-const sure = ([a, b]: Guess[]) => !!a && a.nicks >= 2 && a.ok >= 5 && a.ok >= a.seen * 0.6 && (b?.nicks ?? 0) < a.nicks;
+const sure = ([a, ...rest]: Guess[]) => !!a && a.nicks >= 2 && a.ok >= 5 && a.ok >= a.seen * 0.6 && rest.every((b) => b.nicks < a.nicks);
+// Нашли точно: привязываем. Не нашли: запоминаем похожих, их выберет человек на странице игрока
 export async function findPerson(playerId: string): Promise<Guess[]> {
   if (!hasLive()) return [];
   await sql`update tracker.players set visits_at = now() where id = ${playerId} and person is null`;
   const list = await lookAlike(playerId);
   if (sure(list) && await link(playerId, list[0].id, "nicks")) return [];
-  return list.slice(0, 6);
+  const top = list.slice(0, 10);
+  await sql`insert into tracker.profiles (steam_id, data) values (${`guess:${playerId}`}, ${sql.json(top)}) on conflict (steam_id) do update set data = excluded.data, at = now()`;
+  return top;
+}
+export async function guessesFor(playerId: string, again: boolean): Promise<Guess[]> {
+  const [had] = again ? [] : await sql`select data from tracker.profiles where steam_id = ${`guess:${playerId}`} and at > now() - interval '6 hours'`;
+  return had ? had.data : await findPerson(playerId);
+}
+// Человек указал аккаунт сам: номером из списка или ссылкой
+export async function personFrom(text: string): Promise<string> {
+  const id = /^\d{1,15}$/.exec(text)?.[0] ?? /battlemetrics\.com\/(?:rcon\/)?players\/(\d{1,15})/i.exec(text)?.[1];
+  if (!id) throw new Bad("Нужна ссылка вида battlemetrics.com/players/123456");
+  try { await get(`/players/${id}`); } catch (e) { throw e instanceof Refused && e.status !== 403 && e.status !== 401 ? new Bad("Такого профиля нет. Проверьте ссылку") : new Bad(trouble(e), 502); }
+  return id;
 }
 
 // Второй способ: Steam показал, на каком сервере человек. На этом сервере ищем того, кто зашёл тогда же под тем же ником.

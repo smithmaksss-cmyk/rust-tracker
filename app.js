@@ -388,12 +388,29 @@ function chartsView() {
 }
 
 const HOW = { nicks: 'автоматически: в Steam и на серверах совпала история смены ников', nick: 'автоматически: совпали ник, сервер и время входа', time: 'автоматически: три раза совпало время входа и выхода, но ник другой', hand: 'вами' };
-const linkHtml = p => `<h2>История серверов</h2>${p.person ? `<p>Привязана ${HOW[p.person_how] || ''}.</p><button class="plain" data-act="unlink">Это другой человек, отвязать</button>`
-  : '<p>Пока не нашёл, кто это на серверах: одного ника мало, чтобы быть уверенным. Когда он зайдёт в Rust, трекер попробует ещё раз сам.</p><button data-act="guesses">Показать похожих игроков</button><div id="guesses"></div>'}`;
+const linkHtml = p => `<h2>История серверов</h2><p>Привязана ${HOW[p.person_how] || ''}.</p><button class="plain" data-act="unlink">Это другой человек, отвязать</button>`;
+// Трекер не уверен, кто это на серверах: выбирает человек
+const pickHtml = nick => `<section class="note pick"><h2>Помогите найти его аккаунт на серверах</h2>
+  <p>Точно определить, под каким аккаунтом ${esc(nick)} играет на серверах, не получилось: данных из Steam не хватает. Выберите его из похожих, и трекер загрузит всю историю и дальше будет следить за ним.</p>
+  <div id="guesses"><p class="dim">Ищу похожих…</p></div>
+  <form class="bar" data-form="link"><label class="grow">Нет в списке? Вставьте ссылку на его профиль BattleMetrics<input name="person" placeholder="https://www.battlemetrics.com/players/…" autocomplete="off" required></label><button>Привязать</button></form>
+  <p class="sub">Можно ничего не выбирать: когда он зайдёт в Rust и Steam покажет сервер, трекер попробует узнать его сам.</p></section>`;
 function guessesView(list) {
   const box = document.getElementById('guesses');
   if (!box) return;
-  box.innerHTML = list.length ? `<p class="sub">У этих людей такой же ник, сейчас или раньше. Узнаёте по серверам? Выберите, и вся его история появится здесь.</p><ul class="rows">${list.map(g => `<li><div class="row pal"><div class="cut"><div class="name cut">${esc(g.nick)}</div><div class="sub">был ${ago(g.last)}${g.nicks > 1 ? `, совпало ников: ${g.nicks}` : ''}<br>${esc(g.servers.join(', '))}</div></div><button data-act="link" data-id="${g.id}">Это он</button></div></li>`).join('')}</ul>` : '<p class="dim">Людей с таким ником на серверах не нашлось.</p>';
+  const mine = current.steam?.hours2w ? Math.round(current.steam.hours2w) : null;
+  const why = g => [g.old && 'в Steam раньше был такой ник', g.nicks > 1 && `ники менялись в те же дни: ${g.nicks}`, g.nicks === 1 && g.ok >= 5 && g.ok >= g.seen * 0.6 && 'ник совпадает давно', `за 2 недели ${g.hours2w} ч`].filter(Boolean).join(', ');
+  box.innerHTML = `${list.length ? `<p class="sub">${list.length === 1 ? 'Нашёлся один похожий аккаунт.' : `Похожих аккаунтов: ${list.length}, самые вероятные сверху.`}${mine ? ` Для сравнения: в Steam у него ${mine} ч за 2 недели.` : ''}</p>
+    <ul class="rows">${list.map(g => `<li><div class="row guess"><div class="cut"><div class="name cut">${esc(g.nick)}</div><div class="sub">${g.now ? '<span class="on">сейчас в игре</span>' : `был ${ago(g.last)}`}, ${why(g)}</div>${g.also.length ? `<div class="sub">Другие ники: ${esc(g.also.join(', '))}</div>` : ''}<div class="sub">${esc(g.servers.join(' · '))}</div></div><div class="links"><a class="button plain" href="https://www.battlemetrics.com/players/${g.id}" target="_blank" rel="noopener noreferrer">Проверить</a><button data-act="link" data-id="${g.id}">Это он</button></div></div></li>`).join('')}</ul>`
+    : '<p>Аккаунтов с такими никами на серверах не нашлось.</p>'}<button class="plain small" data-act="guess_again">Искать заново</button>`;
+}
+async function loadGuesses(again = false) {
+  const id = current.player.id, hash = location.hash;
+  try {
+    const r = await call('guesses', { id, again });
+    if (location.hash !== hash) return;
+    if (r.linked) { data = await call('overview'); await render(); toast('Нашёл сам: история загружена'); } else guessesView(r.list);
+  } catch (e) { const box = document.getElementById('guesses'); if (box && location.hash === hash) box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
 }
 
 function playerView(r) {
@@ -410,6 +427,7 @@ function playerView(r) {
     <br>${stateHtml(st)}<br>
     ${r.problem ? `<p class="warn">${esc(r.problem)}. Показаны последние сохранённые данные.</p>` : ''}
     ${(p ? p.state === 'hidden' : s.state === 'hidden') ? '<div class="note"><p>Профиль Steam закрыт, поэтому игра и сервер в Steam не видны.' + (p?.person ? ' Но история серверов привязана, и трекер всё равно увидит, когда он зайдёт.' : ' Смену ника трекер всё равно заметит.') + '</p></div>' : ''}
+    ${p && !p.person && !shared && r.live ? pickHtml(nick) : ''}
     ${p && r.sessions.length ? '<section id="charts"></section>' : ''}
     <div class="cols"><section>
       ${ratios ? `<h2>Что видно по цифрам</h2>${ratios}` : ''}
@@ -423,7 +441,7 @@ function playerView(r) {
       ${s ? `${riskHtml(r)}<h2>Аккаунт</h2>${accountHtml(s)}` : ''}
       ${friendsHtml(r)}
       <h2>Ники</h2><table><tbody>${(r.nicks.length ? r.nicks : [{ nick }]).map(n => `<tr><td>${esc(n.nick)}</td><td class="end dim num">${n.nick === nick ? 'сейчас' : `с ${date(n.first)}`}</td></tr>`).join('')}</tbody></table>
-      ${p && !shared && r.live ? linkHtml(p) : ''}
+      ${p?.person && !shared ? linkHtml(p) : ''}
       ${p && !shared ? `<h2>Заметки</h2><form class="stack" data-form="save">
         <label>Состав<input name="grp" value="${esc(p.grp)}" maxlength="40" autocomplete="off"></label>
         <label>Заметка<textarea name="note" maxlength="2000">${esc(p.note)}</textarea></label>
@@ -431,6 +449,7 @@ function playerView(r) {
         <div class="links"><button class="main">Сохранить</button><button type="button" class="plain" data-act="remove">Удалить историю</button></div></form>` : ''}
     </section></div>
     ${s ? statsHtml(s.stats || {}) : ''}`);
+  if (document.getElementById('guesses')) loadGuesses();
   if (p && r.sessions.length) heatView({ sessions: r.sessions, since: p.since });
   look = { days: look.days, all: false, only: null };
   chartsView();
@@ -650,6 +669,7 @@ const forms = {
     if (!r.added && !r.moved) return;
     if (location.hash === next) await render(); else location.hash = next;
   },
+  async link(f) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: f.person }); data = await call('overview'); await render(); toast('Готово, история загружена'); },
   async steam_key(f) { await call('steam_key', f); data = await call('overview'); settingsView(); toast('Ключ сохранён'); },
   async password(f) { setToken((await call('password', f)).token); settingsView(); toast('Пароль изменён'); },
 };
@@ -670,8 +690,8 @@ const acts = {
   all_servers() { look.all = !look.all; chartsView(); },
   more_servers() { look.all = !look.all; played.sessions && serversView(played); },
   async servers_days(b) { serversView(await call('servers', { days: Number(b.dataset.v) })); },
-  async guesses() { document.getElementById('guesses').innerHTML = '<p class="dim">Ищу…</p>'; const r = await call('guesses', { id: current.player.id }); if (r.list.length) guessesView(r.list); else { data = await call('overview'); await render(); guessesView([]); } },
-  async link(b) { await call('link', { id: current.player.id, person: b.dataset.id }); data = await call('overview'); await render(); toast('Готово, история загружена'); },
+  async guess_again() { document.getElementById('guesses').innerHTML = '<p class="dim">Ищу похожих…</p>'; await loadGuesses(true); },
+  async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); data = await call('overview'); await render(); toast('Готово, история загружена'); },
   async add_killer(b) { await call('follow', { id: b.dataset.id, grp: 'Убийцы' }); data = await call('overview'); killsView(); toast('Добавлен в группу «Убийцы»'); },
   async drop_key() { await call('steam_key', { key: '' }); data = await call('overview'); settingsView(); },
   async logout() { await call('logout').catch(() => {}); setToken(''); data = null; await render(); },
