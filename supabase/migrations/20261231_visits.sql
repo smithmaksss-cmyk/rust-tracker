@@ -26,11 +26,3 @@ alter table tracker.people enable row level security;
 alter table tracker.visits enable row level security;
 alter table tracker.person_info enable row level security;
 alter table tracker.guesses enable row level security;
-
--- Загрузка прошлых месяцев и сверка последних часов
-select cron.schedule('tracker-history', '* * * * *', $$
-  select net.http_post(
-    url := 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api',
-    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron', (select v from tracker.settings where k = 'cron_secret')),
-    body := '{"job":"history"}'::jsonb, timeout_milliseconds := 100000)
-$$);

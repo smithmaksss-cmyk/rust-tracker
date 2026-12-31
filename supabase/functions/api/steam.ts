@@ -109,7 +109,7 @@ function steamDate(s: string) {
   const d = make(new Date().getUTCFullYear());
   return d.getTime() > Date.now() + 86_400_000 ? make(new Date().getUTCFullYear() - 1) : d;
 }
-async function aliases(id: string) {
+export async function aliases(id: string) {
   try {
     return (JSON.parse(await load(`${COMMUNITY}/profiles/${id}/ajaxaliases/`)) as { newname: string; timechanged: string }[])
       .map((a) => ({ nick: str(unxml(a.newname), 64), at: steamDate(a.timechanged) })).filter((a) => a.nick && a.at);
