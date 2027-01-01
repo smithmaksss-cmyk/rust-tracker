@@ -145,8 +145,8 @@ function playersView() {
   document.title = 'Трекер Rust';
   const groups = [...new Set(data.players.map(p => p.grp).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   if (!groups.includes(group)) group = '';
-  shell('', band('Игроки', { count: data.players.length, side: scopes() }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Команда"><option value="">Все команды</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
-    ${data.players.length ? `<div id="list"></div>${scope === 'mine' ? '<div id="picked" class="picked"></div>' : ''}` : `<div class="note"><p>${scope === 'mine' ? 'Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока. Ваш список видите только вы.' : 'Общий список видят и меняют все граждане SPQR. Пока он пуст.'}</p></div>`}`);
+  shell('', band('Игроки', { count: data.players.length, side: scopes() }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Команда"><option value="">Все команды</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}${scope === 'mine' && !picking && data.players.some(p => !p.common) ? `<button data-act="pick_on">${icon('common')}Сделать общими</button>` : ''}</div>
+    ${data.players.length ? `<div id="list"></div>${picking ? '<div id="picked" class="picked"></div>' : ''}` : `<div class="note"><p>${scope === 'mine' ? 'Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока. Ваш список видите только вы.' : 'Общий список видят и меняют все граждане SPQR. Пока он пуст.'}</p></div>`}`);
   listView();
 }
 function listView() {
@@ -157,19 +157,19 @@ function listView() {
   const list = data.players.map(p => ({ ...p, ses: recent.get(p.id) || [] })).filter(p => !group || p.grp === group)
     .sort((a, b) => rank(a) - rank(b) || new Date(b.last_rust || 0) - new Date(a.last_rust || 0) || a.nick.localeCompare(b.nick, 'ru'));
   for (const id of picked) if (!data.players.some(p => p.id === id && !p.common)) picked.delete(id);
-  playerRows(box, list, undefined, scope === 'mine');
+  playerRows(box, list, undefined, picking);
   pickBar();
 }
-// Отмеченные галочкой: их можно разом сделать общими
+// Галочки появляются по кнопке «Сделать общими» и пропадают после отправки или отмены
 const picked = new Set();
+let picking = false;
+const pickMode = on => { picking = on; picked.clear(); };
 function pickBar() {
   const free = [...document.querySelectorAll('[data-pick]:not([data-pick=all], :disabled)')], all = document.querySelector('[data-pick=all]');
   if (all) { all.checked = free.length > 0 && free.every(x => x.checked); all.indeterminate = !all.checked && free.some(x => x.checked); all.disabled = !free.length; }
   const box = document.getElementById('picked');
   if (!box) return;
-  box.classList.toggle('live', picked.size > 0);
-  box.innerHTML = picked.size ? `<b>Выбрано: ${picked.size}</b><button class="main" data-act="share_picked">${icon('common')}Сделать общими</button><button class="plain" data-act="pick_none">Снять выбор</button>`
-    : free.length ? `<span class="sub">Отметьте игроков галочкой, чтобы сделать их общими</span><button class="plain small" data-act="pick_all">Выбрать всех</button>` : '<span class="sub">Все игроки уже в общем списке</span>';
+  box.innerHTML = `${picked.size ? `<b>Выбрано: ${picked.size}</b><button class="main" data-act="share_picked">${icon('common')}В общий список</button>` : `<b>Отметьте игроков</b>${free.length ? '<button data-act="pick_all">Выбрать всех</button>' : ''}`}<button class="plain" data-act="pick_off">Отмена</button>`;
 }
 function playerRows(box, list, extra = () => '', pick = false) {
   const now = Date.now(), from = now - DAY;
@@ -821,9 +821,11 @@ const acts = {
   async share_picked() {
     const names = data.players.filter(p => picked.has(p.id)).map(p => p.nick);
     if (!confirm(`Добавить в общий список: ${names.join(', ')}?\n\nЕго видят и меняют все граждане SPQR. У вас они тоже останутся, ваши заметки никто не увидит.`)) return;
-    const r = await call('share_list', { ids: [...picked] }); picked.clear(); await load(); await render();
+    const r = await call('share_list', { ids: [...picked] }); pickMode(false); await load(); await render();
     toast(`Добавлено в общий список: ${r.added}`);
   },
+  pick_on() { pickMode(true); playersView(); },
+  pick_off() { pickMode(false); playersView(); },
   pick_none() { picked.clear(); listView(); },
   pick_all() { for (const x of document.querySelectorAll('[data-pick]:not([data-pick=all], :disabled)')) picked.add(x.dataset.pick); listView(); },
   async probe(b) { await sendProbe(b.dataset.kinds.split(',')); toast(sent[0].fail ? 'Дошло не всё, смотрите ниже' : 'Отправлено, проверьте личку'); },
@@ -836,7 +838,7 @@ const acts = {
     for (const k of ['join', 'move', 'leave']) { if (k !== 'join') await new Promise(f => setTimeout(f, 5000)); await sendProbe([k], k === 'join' ? from : to); }
     toast('Сценарий закончен');
   },
-  async scope(b) { picked.clear(); scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
+  async scope(b) { pickMode(false); scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
   async spqr() { await enterSpqr(); await render(); },
   spqr_open() { toast('Войдите на сайте SPQR, трекер откроется сам'); },
   async share() {
@@ -918,7 +920,7 @@ async function saveBell(box) {
   try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
 document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
-addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
+addEventListener('hashchange', () => { pickMode(false); scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 20_000);
 setInterval(syncText, 20_000);

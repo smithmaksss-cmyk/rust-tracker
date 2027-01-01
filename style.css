@@ -190,7 +190,7 @@ a.row:hover .name, .row.player:hover .go { color: var(--gold); }
 .pickable .axis input { position: absolute; left: 13px; top: 50%; margin-top: -10px; }
 .tag { display: inline-block; margin-left: 9px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--dim); font-size: 13px; font-weight: 500; line-height: 20px; vertical-align: 1px; }
 .picked { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-height: 44px; }
-.picked.live { position: sticky; bottom: 16px; z-index: 4; padding: 10px 12px 10px 20px; background: var(--raised); border: 1px solid var(--gold); border-radius: 6px; box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
+.picked { position: sticky; bottom: 16px; z-index: 4; padding: 10px 12px 10px 20px; background: var(--raised); border: 1px solid var(--gold); border-radius: 6px; box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
 .axis { display: grid; gap: 20px; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, 1.4fr) 78px; padding: 10px 20px; color: var(--dim); font-size: 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .right, .end { text-align: right; }
 .person { display: flex; align-items: center; gap: 14px; min-width: 0; }
@@ -475,7 +475,7 @@ details:not(.card) summary { color: var(--dim); margin-bottom: 10px; }
   .tick { width: 40px; margin-right: -14px; }
   .picked .plain { padding: 0 8px; }
   .picked .main { padding: 0 12px; }
-  .picked.live { padding: 10px 12px; bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .picked { padding: 10px 12px; bottom: calc(74px + env(safe-area-inset-bottom)); }
   .picked b { flex: 1 1 100%; }
   .guess .links .plain, .members .small { padding-left: 0; }
   .members .small { margin-left: 14px; }
