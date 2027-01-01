@@ -58,10 +58,12 @@ export async function steamInfo(ids: string[], key: string | undefined, problems
 export async function presenceOf(id: string) {
   try { return str(JSON.parse(await load(`${COMMUNITY}/miniprofile/${BigInt(id) - 76561197960265728n}/json/`)).in_game?.rich_presence, 120); } catch { return ""; }
 }
-export async function serversAt(ip: string, key: string) {
-  const r = JSON.parse(await load(apiUrl("IGameServersService/GetServerList/v1", key, { limit: 50, filter: `\\appid\\${RUST}\\gameaddr\\${ip}` })));
-  return (r.response?.servers ?? []) as { addr: string; gameport: number; name: string; players: number; max_players: number }[];
+export type SteamServer = { addr: string; gameport: number; name: string; players: number; max_players: number; gametype?: string };
+export async function serverList(filter: string, limit: number, key: string) {
+  const r = JSON.parse(await load(apiUrl("IGameServersService/GetServerList/v1", key, { limit, filter: `\\appid\\${RUST}${filter}` })));
+  return (r.response?.servers ?? []) as SteamServer[];
 }
+export const serversAt = (ip: string, key: string) => serverList(`\\gameaddr\\${ip}`, 50, key);
 export const pick = (list: Awaited<ReturnType<typeof serversAt>>, port: number) => list.find((s) => s.gameport === port) ?? list.find((s) => s.addr.endsWith(`:${port}`));
 
 export async function resolveSteam(input: string) {

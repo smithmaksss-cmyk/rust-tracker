@@ -42,16 +42,18 @@ function ago(t) {
   return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
 }
 const time = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
-const date = t => new Date(t).toLocaleDateString('ru', { day: 'numeric', month: 'long', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
+const date = t => new Date(t).toLocaleDateString('ru', { day: 'numeric', month: 'long', ...(Math.abs(Date.now() - new Date(t)) > 300 * DAY && { year: 'numeric' }) });
 
 const PRESENCE = { 'Exploring a monument': 'на монументе' };
 const placeText = s => s.label || (s.place === 'hours' ? 'Примерно, по счётчику часов' : 'Сервер скрыт');
 function stateOf(p, session) {
   if (p.checked && Date.now() - new Date(p.checked) > STALE) return { kind: 'none', pill: 'Нет данных', text: `проверен ${ago(p.checked)}` };
   const was = p.last_rust ? `был ${ago(p.last_rust)}` : '';
+  // Нынешний сервер не виден: показываем последний известный
+  const before = p.was?.label ? { text: p.was.label, place: p.was.place, sub: `был там ${ago(p.was.stop)}`, past: true } : null;
   switch (p.state) {
-    case 'rust': return { kind: 'rust', pill: 'В Rust', text: session?.label || 'Сервер скрыт', sub: [session?.start && span(Math.max(0, Date.now() - new Date(session.start))), PRESENCE[p.presence]].filter(Boolean).join(', ') };
-    case 'menu': return { kind: 'rust', pill: /queue/i.test(p.presence) ? 'В очереди на сервер' : 'В меню Rust', text: '' };
+    case 'rust': return !session?.label && before ? { kind: 'rust', pill: 'В Rust', ...before } : { kind: 'rust', pill: 'В Rust', text: session?.label || 'Сервер скрыт', place: session?.label && session.place, sub: [session?.start && span(Math.max(0, Date.now() - new Date(session.start))), PRESENCE[p.presence]].filter(Boolean).join(', ') };
+    case 'menu': return { kind: 'rust', pill: /queue/i.test(p.presence) ? 'В очереди на сервер' : 'В меню Rust', text: '', ...before };
     case 'other': return { kind: 'game', pill: 'В другой игре', text: p.title || was, sub: p.title && p.title_since && Date.now() - new Date(p.title_since) >= 60_000 ? `${p.title_min ? 'больше ' : ''}${span(Date.now() - new Date(p.title_since))}` : '' };
     case 'online': return { kind: 'on', pill: 'В сети', text: was };
     case 'hidden': return { kind: 'none', pill: 'Профиль закрыт', text: was };
@@ -61,8 +63,11 @@ function stateOf(p, session) {
 }
 const face = p => p.avatar ? `<img class="face" src="${esc(p.avatar)}" alt="" loading="lazy">` : '<span class="face"></span>';
 const pillHtml = s => `<span class="status status-${s.kind}"><span>${esc(s.pill)}</span></span>`;
-const whereHtml = s => `${s.text ? `<span class="cut ${s.kind === 'rust' ? '' : 'dim'}">${esc(s.text)}</span>` : ''}${s.sub ? `<span class="sub">${esc(s.sub)}</span>` : ''}`;
-const stateHtml = s => `<div class="state">${pillHtml(s)}${whereHtml(s)}</div>`;
+// Название сервера ведёт на его страницу
+const ADDR = /^\d+(\.\d+){3}:\d+$/;
+const toServer = (name, place, cls = '') => (!shared && ADDR.test(place || '') ? `<a class="srv-link ${cls}" href="#/server/${place}">${esc(name)}</a>` : cls ? `<span class="${cls}">${esc(name)}</span>` : esc(name));
+const whereHtml = (s, link = false) => `${s.text ? toServer(s.text, link && s.place, `cut ${s.kind === 'rust' && !s.past ? '' : 'dim'}`) : ''}${s.sub ? `<span class="sub">${esc(s.sub)}</span>` : ''}`;
+const stateHtml = (s, link) => `<div class="state">${pillHtml(s)}${whereHtml(s, link)}</div>`;
 const ICONS = {
   players: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.4a3.5 3.5 0 0 1 0 6.2M18 14.4c2.2.8 3.5 2.8 3.5 5.6',
   squads: 'M6 21.5V2.5M6 4h13l-3.5 4.5L19 13H6', events: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3 2',
@@ -140,8 +145,8 @@ function playersView() {
   document.title = 'Трекер Rust';
   const groups = [...new Set(data.players.map(p => p.grp).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   if (!groups.includes(group)) group = '';
-  shell('', band('Игроки', { count: data.players.length, side: scopes() }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Команда"><option value="">Все команды</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}${scope === 'mine' && data.players.length ? `<button class="plain" data-act="share_list">${icon('common')}Поделиться списком</button>` : ''}</div>
-    ${data.players.length ? '<div id="list"></div>' : `<div class="note"><p>${scope === 'mine' ? 'Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока. Ваш список видите только вы.' : 'Общий список видят и меняют все граждане SPQR. Пока он пуст.'}</p></div>`}`);
+  shell('', band('Игроки', { count: data.players.length, side: scopes() }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Команда"><option value="">Все команды</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
+    ${data.players.length ? `<div id="list"></div>${scope === 'mine' ? '<div id="picked" class="picked"></div>' : ''}` : `<div class="note"><p>${scope === 'mine' ? 'Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока. Ваш список видите только вы.' : 'Общий список видят и меняют все граждане SPQR. Пока он пуст.'}</p></div>`}`);
   listView();
 }
 function listView() {
@@ -151,17 +156,30 @@ function listView() {
   const rank = p => (p.state === 'rust' ? 0 : p.state === 'menu' ? 1 : 2);
   const list = data.players.map(p => ({ ...p, ses: recent.get(p.id) || [] })).filter(p => !group || p.grp === group)
     .sort((a, b) => rank(a) - rank(b) || new Date(b.last_rust || 0) - new Date(a.last_rust || 0) || a.nick.localeCompare(b.nick, 'ru'));
-  playerRows(box, list);
+  for (const id of picked) if (!data.players.some(p => p.id === id && !p.common)) picked.delete(id);
+  playerRows(box, list, undefined, scope === 'mine');
+  pickBar();
 }
-function playerRows(box, list, extra = () => '') {
+// Отмеченные галочкой: их можно разом сделать общими
+const picked = new Set();
+function pickBar() {
+  const free = [...document.querySelectorAll('[data-pick]:not([data-pick=all], :disabled)')], all = document.querySelector('[data-pick=all]');
+  if (all) { all.checked = free.length > 0 && free.every(x => x.checked); all.indeterminate = !all.checked && free.some(x => x.checked); all.disabled = !free.length; }
+  const box = document.getElementById('picked');
+  if (!box) return;
+  box.classList.toggle('live', picked.size > 0);
+  box.innerHTML = picked.size ? `<b>Выбрано: ${picked.size}</b><button class="main" data-act="share_picked">${icon('common')}Сделать общими</button><button class="plain" data-act="pick_none">Снять выбор</button>`
+    : free.length ? `<span class="sub">Отметьте игроков галочкой, чтобы сделать их общими</span><button class="plain small" data-act="pick_all">Выбрать всех</button>` : '<span class="sub">Все игроки уже в общем списке</span>';
+}
+function playerRows(box, list, extra = () => '', pick = false) {
   const now = Date.now(), from = now - DAY;
-  box.innerHTML = `<div class="list"><div class="axis"><span>Игрок</span><span>Сервер</span><span>За сутки</span><span class="right">7 дней</span></div>
+  box.innerHTML = `<div class="list ${pick ? 'pickable' : ''}"><div class="axis">${pick ? '<input type="checkbox" data-pick="all" title="Выбрать всех" aria-label="Выбрать всех">' : ''}<span>Игрок</span><span>Сервер</span><span>За сутки</span><span class="right">7 дней</span></div>
   <ul class="rows">${list.map(p => {
     const bars = p.ses.filter(s => new Date(s.last) > from).map(s => ({ left: Math.max(0, (new Date(s.start) - from) / DAY * 100), wide: inside(s, from, now) / DAY * 100, s })), st = stateOf(p, p.here), sub = p.sub ?? p.grp;
-    return `<li><a class="row" href="#/p/${p.steam_id}"><div class="person">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}${p.alert ? icon('bell', 15) : ''}</div><div class="under">${sub ? `<span class="sub cut">${esc(sub)}</span>` : ''}${pillHtml(st)}</div></div></div>
-      <div class="where cut">${whereHtml(st)}</div>
+    return `<li>${pick ? `<label class="tick" title="${p.common ? 'Уже в общем списке' : 'Выбрать'}"><input type="checkbox" data-pick="${p.id}" aria-label="Выбрать ${esc(p.nick)}" ${p.common ? 'disabled' : picked.has(p.id) ? 'checked' : ''}></label>` : ''}<div class="row player"><div class="person">${face(p)}<div class="cut"><div class="name cut"><a class="go" href="#/p/${p.steam_id}">${esc(p.nick)}</a>${p.alert ? icon('bell', 15) : ''}${pick && p.common ? '<span class="tag">общий</span>' : ''}</div><div class="under">${sub ? `<span class="sub cut">${esc(sub)}</span>` : ''}${pillHtml(st)}</div></div></div>
+      <div class="where cut">${whereHtml(st, true)}</div>
       <div class="day" role="img" aria-label="За сутки ${hours(bars.reduce((n, b) => n + inside(b.s, from, now), 0))}">${bars.map(b => `<i data-left="${b.left.toFixed(2)}" data-wide="${b.wide.toFixed(2)}" data-tip="${esc(`${time(b.s.start)}–${time(b.s.last)}\n${placeText(b.s)}`)}"></i>`).join('')}</div>
-      <div class="right num">${hours(p.ses.reduce((n, s) => n + inside(s, now - 7 * DAY, now), 0))}</div></a>${extra(p)}</li>`;
+      <div class="right num">${hours(p.ses.reduce((n, s) => n + inside(s, now - 7 * DAY, now), 0))}</div></div>${extra(p)}</li>`;
   }).join('')}</ul></div>`;
   // стиль ставим из кода: политика безопасности страницы запрещает его в разметке
   for (const i of box.querySelectorAll('.day i')) { i.style.left = `${i.dataset.left}%`; i.style.width = `${i.dataset.wide}%`; }
@@ -170,7 +188,7 @@ function playerRows(box, list, extra = () => '') {
 // ---------- Поиск ----------
 function searchView(q) {
   document.title = `${q} · Трекер Rust`;
-  const row = p => `<li><a class="row hit" href="#/p/${p.id}">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div>${p.aka ? `<div class="sub cut">также ${esc(p.aka)}</div>` : ''}</div>${stateHtml(stateOf({ ...p, checked: null }, { label: p.label }))}</a></li>`;
+  const row = p => `<li><a class="row hit" href="#/p/${p.id}">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div>${p.aka ? `<div class="sub cut">также ${esc(p.aka)}</div>` : ''}</div>${stateHtml(stateOf({ ...p, checked: null }, p.here || { label: p.label }))}</a></li>`;
   const { mine, steam, problem } = found;
   shell('', band('Поиск'), `${findForm(q)}
     ${mine.length ? `<h2>Уже в трекере</h2><div class="list"><ul class="rows">${mine.map(row).join('')}</ul></div>` : ''}
@@ -236,7 +254,7 @@ function risk(r) {
   if (lazy?.n >= 4) add(10, 'Похоже на накрутку часов');
   if (r.nicks.filter(n => Date.now() - new Date(n.first) < 30 * DAY).length >= 4) add(5, 'Часто меняет ник');
   const sum = why.reduce((n, w) => n + w[0], 0), blind = [!Object.keys(s.stats || {}).length, !s.hours, age === null].filter(Boolean).length;
-  const [level, mark, tone] = sum >= 50 ? ['Высокий', '✕', 'bad'] : sum >= 25 ? ['Средний', '!', 'mid'] : blind >= 2 ? ['Мало данных', '?', 'none'] : ['Низкий', '✓', 'good'];
+  const [level, mark, tone] = sum >= 50 ? ['Высокий', '✕', 'bad'] : sum >= 25 ? ['Средний', '!', 'mid'] : blind >= 2 ? ['Неясно', '?', 'none'] : ['Низкий', '✓', 'good'];
   return { level, mark, tone, why: why.sort((a, b) => b[0] - a[0]).map(w => w[1]) };
 }
 
@@ -294,7 +312,7 @@ function habitsHtml(r) {
   return `<section class="card"><h2>Когда играет</h2>
     <div class="answers"><div class="yes"><b>${pad(h.best.at)}–${pad(h.best.at + h.best.len)}</b><span>обычно в игре</span></div>${h.quiet.len >= 3 && h.quiet.len < 24 ? `<div><b>${pad(h.quiet.at)}–${pad(h.quiet.at + h.quiet.len)}</b><span>почти никогда</span></div>` : ''}</div>
     <div class="clock">${h.byHour.map((v, i) => `<div class="${peak.has(i) ? 'peak' : ''} ${i === now ? 'now' : ''}" data-tip="${pad(i)}–${pad(i + 1)}\n${n0(v / h.days / HOUR * 100)}% времени в игре"><i data-high="${(v / h.top * 100).toFixed(1)}"></i><span>${i % 3 ? '' : i}</span></div>`).join('')}</div>
-    <div class="weekdays">${h.week.map((v, i) => `<div data-tip="${names[i]}: в среднем ${hours(v)}"><b>${v ? `${n1(Math.round(v / HOUR * 10) / 10)} ч` : '–'}</b><i data-high="${(v / (high || 1) * 100).toFixed(1)}"></i><span>${names[i]}</span></div>`).join('')}</div></section>`;
+    <div class="weekdays">${h.week.map((v, i) => `<div data-tip="${names[i]}: в среднем ${hours(v)}"><b>${v ? `${n1(Math.round(v / HOUR * 10) / 10)} ч` : '–'}</b><i data-high="${(v / (high || 1) * 70).toFixed(1)}"></i><span>${names[i]}</span></div>`).join('')}</div></section>`;
 }
 
 function teamHtml(r) {
@@ -399,6 +417,8 @@ function chartsView() {
       <div class="srvs">${top.map(line).join('')}${rest.length ? look.all ? `${rest.map(line).join('')}<button class="plain small" data-act="all_servers">Свернуть</button>` : `<button type="button" class="srv" data-act="all_servers"><i class="key" data-paint="${OTHER}"></i><span class="cut">Ещё ${rest.length} ${plural(rest.length, 'сервер', 'сервера', 'серверов')}</span><b class="num">${hours(others)}</b><span class="fill"><i data-wide="${Math.min(100, others / most * 100).toFixed(1)}" data-paint="${OTHER}"></i></span></button>` : ''}</div></div>
       <div class="plot">${chart}</div></div>`;
   }
+  const chosen = look.only && all.find(s => key(s) === look.only && ADDR.test(s.place));
+  if (chosen && !shared) html = html.replace('<div class="played">', () => `<p class="chosen">${toServer(`Страница сервера ${look.only}`, chosen.place)}</p><div class="played">`);
   box.innerHTML = html;
   setPlaces(box);
 }
@@ -443,8 +463,8 @@ function playerView(r) {
   const tile = (big, text, cls = '') => `<div class="tile ${cls}">${big}<span>${text}</span></div>`, more = (title, html) => (html ? `<details class="card more"><summary>${title}${icon('down')}</summary>${html}</details>` : '');
   const act = (tag, attrs, name, text) => `<${tag} class="act" ${attrs}><i>${icon(name, 18)}</i>${text}</${tag}>`;
   const press = (on, attrs, name, text) => act('button', `${attrs} aria-pressed="${!!on}"`, name, text);
-  shell('', `<div class="band person-band"><div class="band-in">${face({ avatar: s?.avatar || p?.avatar })}<div class="band-text"><h1>${esc(nick)}</h1>${stateHtml(st)}</div>
-      <div class="links">${shared ? '' : `${p ? press(p.mine, 'data-act="join" data-list="mine"', 'players', 'Мой список') : '<button class="main" data-act="join" data-list="mine">Следить</button>'}${press(p?.common, 'data-act="join" data-list="all"', 'common', 'Общий список')}${p ? press(p.alert, 'data-act="alert"', 'bell', 'Уведомлять') : ''}`}${act('a', `href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer"`, 'ext', 'Steam')}${shared ? '' : `${act('button', 'data-act="share"', 'copy', 'Поделиться')}${p?.grp && p.where === scope ? act('a', `href="#/squad/${encodeURIComponent(p.grp)}"`, 'squads', esc(p.grp)) : ''}`}</div></div></div>`, `
+  shell('', `<div class="band person-band"><div class="band-in">${face({ avatar: s?.avatar || p?.avatar })}<div class="band-text"><h1>${esc(nick)}</h1>${stateHtml(st, true)}</div>
+      <div class="links acts">${shared ? '' : `${p ? press(p.mine, 'data-act="join" data-list="mine"', 'players', 'Мой список') : '<button class="main" data-act="join" data-list="mine">Следить</button>'}${press(p?.common, 'data-act="join" data-list="all"', 'common', 'Общий список')}${p ? press(p.alert, 'data-act="alert"', 'bell', 'Уведомлять') : ''}`}${act('a', `href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer"`, 'ext', 'Steam')}${shared ? '' : `${act('button', 'data-act="share"', 'copy', 'Поделиться')}${p?.grp && p.where === scope ? act('a', `href="#/squad/${encodeURIComponent(p.grp)}"`, 'squads', esc(p.grp)) : ''}`}</div></div></div>`, `
     ${r.problem ? `<p class="warn">${esc(r.problem)}</p>` : ''}
     ${s ? `<div class="tiles">${tile(s.hours === null ? blocked : `<b>${n0(s.hours)}</b>`, 'часов в Rust')}${tile(s.hours2w === null ? p && r.sessions.length ? `<b>${n0(union(r.sessions, Date.now() - 14 * DAY, Date.now()) / HOUR)}</b>` : blocked : `<b>${n0(s.hours2w)}</b>`, 'часов за 2 недели')}${tile(g.kd === undefined ? blocked : `<b>${n1(g.kd)}</b>`, 'K/D')}${tile(`<b><i class="mark">${danger.mark}</i>${danger.level}</b>`, 'риск', `risk ${danger.tone}`)}</div>
       ${danger.why.length ? `<div class="flags">${danger.why.map(w => `<span class="${danger.tone}">${esc(w)}</span>`).join('')}</div>` : ''}` : ''}
@@ -470,13 +490,13 @@ function sessionsHtml(list, openId) {
   const shown = list.slice(0, 60);
   return `<div class="scroll"><table class="tight"><thead><tr><th>День</th><th>Время</th><th>Длительность</th><th>Сервер</th></tr></thead><tbody>${shown.map((s, i) => {
     const d = date(s.start), open = s.id === openId, next = !open && date(s.last) !== d;
-    return `<tr><td class="num">${i && date(shown[i - 1].start) === d ? '' : d}</td><td class="num">${time(s.start)}–${open ? 'сейчас' : time(s.last) + (next ? ` <span class="dim">${date(s.last)}</span>` : '')}</td><td class="num">${span(new Date(s.last) - new Date(s.start))}</td><td class="${s.label ? '' : 'dim'}">${esc(placeText(s))}</td></tr>`;
+    return `<tr><td class="num">${i && date(shown[i - 1].start) === d ? '' : d}</td><td class="num">${time(s.start)}–${open ? 'сейчас' : time(s.last) + (next ? ` <span class="dim">${date(s.last)}</span>` : '')}</td><td class="num">${span(new Date(s.last) - new Date(s.start))}</td><td class="${s.label ? '' : 'dim'}">${toServer(placeText(s), s.label && s.place)}</td></tr>`;
   }).join('')}</tbody></table></div>${list.length > shown.length ? `<p class="sub">Показаны последние ${shown.length} из ${list.length}.</p>` : ''}`;
 }
 
 // ---------- Команды ----------
 // on: на сервере; near: в Rust, но ещё не на сервере (меню, очередь); off: остальные
-const tone = p => (p.checked && Date.now() - new Date(p.checked) > STALE ? 'off' : p.state === 'rust' && p.here ? 'on' : ['rust', 'menu'].includes(p.state) ? 'near' : 'off');
+const tone = p => (p.checked && Date.now() - new Date(p.checked) > STALE ? 'off' : p.state === 'rust' && p.here && (p.here.label || !p.was) ? 'on' : ['rust', 'menu'].includes(p.state) ? 'near' : 'off');
 const upIn = l => l.filter(p => tone(p) === 'on').length;
 const teamForm = (name = '') => {
   const free = data.players.filter(p => !name || p.grp !== name).sort((a, b) => a.nick.localeCompare(b.nick, 'ru'));
@@ -524,8 +544,8 @@ function raidWindow(members, sessions) {
 let squad = null;
 const teamBand = r => { const on = upIn(r.members); return band(esc(r.name), { count: `${on} из ${r.members.length}`, lead: pillHtml(on ? { kind: 'rust', pill: 'На сервере' } : { kind: 'off', pill: 'Никого на сервере' }) + (scope === 'all' ? ' <span class="dim">Общая команда</span>' : ''), side: `${scope === 'mine' ? `<button class="act" data-act="share_team"><i>${icon('players', 18)}</i>Сделать общей</button>` : ''}<button class="act" data-act="watch_team" aria-pressed="${r.watched}"><i>${icon('bell', 18)}</i>Следить за командой</button>` }); };
 function mateHtml(m) {
-  const t = tone(m), st = stateOf(m, m.here), line = t === 'on' ? [m.here.label || 'Сервер скрыт', span(Math.max(0, Date.now() - new Date(m.here.start)))] : t === 'near' ? [m.state === 'rust' ? 'В Rust, сервер не виден' : st.pill, ''] : [m.state === 'other' ? st.text : st.pill, m.state === 'other' ? st.sub : st.text];
-  return `<a class="mate ${t}" href="#/p/${m.steam_id}">${face(m)}<span class="cut"><b class="cut">${esc(m.nick)}</b><span class="cut">${esc(line[0])}</span>${line[1] ? `<span class="cut">${esc(line[1])}</span>` : ''}</span></a>`;
+  const t = tone(m), st = stateOf(m, m.here), place = t === 'on' ? m.here.place : st.past && st.place, line = t === 'on' ? [m.here.label || 'Сервер скрыт', span(Math.max(0, Date.now() - new Date(m.here.start)))] : t === 'near' ? st.past ? [st.text, st.sub] : [m.state === 'rust' ? 'Сервер не виден' : st.pill, ''] : [m.state === 'other' ? st.text : st.pill, m.state === 'other' ? st.sub : st.text];
+  return `<div class="mate ${t}">${face(m)}<span class="cut"><b class="cut"><a class="go" href="#/p/${m.steam_id}">${esc(m.nick)}</a></b>${toServer(line[0], place, 'cut')}${line[1] ? `<span class="cut">${esc(line[1])}</span>` : ''}</span></div>`;
 }
 const rosterHtml = r => [['on', 'На сервере'], ['near', 'В Rust, но не на сервере'], ['off', 'Не играют в Rust']].map(([t, title]) => {
   const l = r.members.filter(m => tone(m) === t).sort((a, b) => (a.here?.label || '').localeCompare(b.here?.label || '') || new Date(b.last_rust || 0) - new Date(a.last_rust || 0));
@@ -564,23 +584,91 @@ function squadView(r) {
 // ---------- События ----------
 function eventsView(list) {
   document.title = 'События · Трекер Rust';
-  const say = e => ({ launch: 'запустил Rust', queue: 'встал в очередь на сервер', join: e.text ? `зашёл на сервер: ${esc(e.text)}` : 'зашёл в Rust, сервер скрыт', leave: e.text ? `вышел с сервера: ${esc(e.text)}` : 'вышел из Rust', move: `теперь на сервере ${esc(e.text)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
-  shell('events', band('События', { side: scopes() }), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
+  const say = e => ({ launch: 'запустил Rust', queue: 'встал в очередь на сервер', join: e.text ? `зашёл на сервер: ${toServer(e.text, e.place)}` : 'зашёл в Rust, сервер скрыт', leave: e.text ? `вышел с сервера: ${toServer(e.text, e.place)}` : 'вышел из Rust', move: `теперь на сервере ${toServer(e.text, e.place)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
+  shell('events', band('События', { side: scopes() }), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><div class="row event player">${face(e)}<div class="cut"><div class="name cut"><a class="go" href="#/p/${e.steam_id}">${esc(e.nick)}</a></div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></div></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
 }
 
 // ---------- Серверы ----------
-let played = null;
+let wanted = { view: 'ours', q: '', country: '', type: '' }, listed = null, shown = null;
+const TYPES = { official: 'официальный', community: 'сообщество', modded: 'модовый' };
+const COUNTRIES = ['RU', 'DE', 'GB', 'NL', 'FR', 'FI', 'PL', 'SE', 'UA', 'TR', 'KZ', 'US', 'CA', 'BR', 'AU', 'SG', 'JP', 'KR'];
+const land = c => { try { return c ? new Intl.DisplayNames('ru', { type: 'region' }).of(c) : ''; } catch { return c; } };
+const teamText = n => (n === 1 ? 'соло' : n ? `до ${n} в команде` : '');
+function ahead(t) {
+  const ms = new Date(t) - Date.now(), d = Math.floor(ms / DAY);
+  return ms < HOUR ? 'меньше чем через час' : ms < DAY ? `через ${Math.floor(ms / HOUR)} ч` : `через ${d} ${plural(d, 'день', 'дня', 'дней')}`;
+}
+const moment = t => `${date(t)}, ${time(t)}`;
+const loadHtml = s => `<div class="load"><div><b class="num">${n0(s.players)}</b> <span class="dim num">из ${n0(s.max)}</span>${s.queue ? ` <span class="queue num">+${n0(s.queue)} в очереди</span>` : ''}</div><span class="fill"><i data-wide="${Math.min(100, s.players / (s.max || 1) * 100).toFixed(1)}"></i></span></div>`;
 function serversView(r) {
-  played = r;
-  r.list = unpack(r);
+  listed = r;
   document.title = 'Серверы · Трекер Rust';
-  const who = new Map(data.players.map(p => [p.id, p])), now = Date.now(), from = nextDay(now, 1 - r.days);
-  const servers = [...Map.groupBy(r.list.filter(s => who.has(s.who)), s => s.label)].map(([name, l]) => ({ name, l, ms: sum(l, from, now), on: data.players.filter(p => p.state === 'rust' && p.here?.label === name) })).sort((a, b) => b.on.length - a.on.length || b.ms - a.ms);
-  const shown = servers.slice(0, look.all ? 200 : 12), ticks = dateTicks(from, now);
-  shell('servers', band('Серверы', { count: servers.length || '', side: scopes() + switcher('servers_days', PERIODS.slice(0, 2), r.days) }), `${shown.length ? shown.map(x => `<section class="card"><div class="split first"><h2>${esc(x.name)}</h2>${x.on.length ? pillHtml({ kind: 'rust', pill: `Сейчас: ${x.on.map(p => p.nick).join(', ')}` }) : ''}</div>
-      ${lanes([...Map.groupBy(x.l, s => s.who)].map(([id, l]) => ({ name: `<a href="#/p/${who.get(id).steam_id}">${esc(who.get(id).nick)}</a>`, list: l, ms: sum(l, from, now) })).sort((a, b) => b.ms - a.ms).map(p => ({ ...p, end: hours(p.ms) })), from, now, ticks, ['', ''])}</section>`).join('') : `<div class="note"><p>За ${r.days} дней никто из этого списка не был на серверах.</p></div>`}
-    ${servers.length > 12 ? `<button data-act="more_servers">${look.all ? 'Свернуть' : `Показать все: ${servers.length}`}</button>` : ''}`);
+  const top = wanted.view === 'top' || wanted.q, select = (id, label, list, now) => `<select id="${id}" aria-label="${label}">${list.map(([v, t]) => `<option value="${v}" ${v === now ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  shell('servers', band('Серверы', { side: switcher('servers_view', [['ours', 'Где играют наши'], ['top', 'Популярные']], wanted.q ? '' : wanted.view) }), `<div class="split first"><form class="bar find" data-form="servers_find"><input name="q" type="search" value="${esc(wanted.q)}" placeholder="Название или IP" aria-label="Название или IP сервера" autocomplete="off" required><button class="main">Найти</button></form>
+      <div class="links">${top && r.full ? select('srv-country', 'Страна', [['', 'Все страны'], ...COUNTRIES.map(c => [c, land(c)])], wanted.country) : ''}${r.full ? select('srv-type', 'Тип', [['', 'Все типы'], ['official', 'Официальные'], ['community', 'Сообщество'], ['modded', 'Модовые']], wanted.type) : ''}</div></div>
+    ${r.full ? '' : '<div class="note"><p>Подробности сейчас недоступны, показываю то, что знает Steam.</p></div>'}<div id="servers"></div>`);
+  serverRows();
+}
+function serverRows() {
+  const box = document.getElementById('servers'), list = listed.list.filter(s => !wanted.type || s.type === wanted.type);
+  if (!list.length) return void (box.innerHTML = `<div class="note"><p>${wanted.q ? 'Таких серверов не нашлось.' : wanted.view === 'top' || listed.list.length ? 'По этим условиям серверов нет.' : 'Ваши игроки за месяц нигде не играли. Найдите сервер по названию.'}</p></div>${wanted.q ? '<button data-act="servers_reset">Сбросить поиск</button>' : ''}`);
+  box.innerHTML = `<div class="list servers"><div class="axis"><span>Сервер</span><span>Онлайн</span><span>Последний вайп</span><span class="right">Место</span></div><ul class="rows">${list.map(s => {
+    const here = data.players.filter(p => p.state === 'rust' && p.here?.place === s.addr), facts = [land(s.country), TYPES[s.type], s.rate && s.rate !== 1 && `${n1(s.rate)}x`, teamText(s.group), s.pve && 'PvE', s.premium && 'премиум'].filter(Boolean).join(' · ');
+    return `<li><a class="row server" href="#/server/${s.addr}"><div class="cut"><div class="name cut">${esc(s.name)}</div><div class="sub">${esc(facts) || s.addr}</div>${here.length ? `<div class="sub on">${icon('players', 15)} ${esc(here.map(p => p.nick).join(', '))}</div>` : ''}</div>
+      ${s.status === 'online' ? loadHtml(s) : '<div class="load dim">Не в сети</div>'}<div class="wiped"><span class="lbl dim">Вайп </span>${s.wipe ? ago(s.wipe) : '<span class="dim">неизвестно</span>'}${s.next ? `<div class="sub">следующий ${ahead(s.next)}</div>` : ''}</div><div class="right num">${s.rank ? `#${n0(s.rank)}` : '<span class="dim">–</span>'}</div></a></li>`;
+  }).join('')}</ul></div>${listed.list.length === 100 ? '<p class="sub">Показаны первые 100. Остальные найдёт поиск.</p>' : ''}`;
+  setPlaces(box);
+}
+
+const MONUMENTS = { 'Launch Site': 'Космодром', 'Military Tunnels': 'Военные туннели', Airfield: 'Аэродром', Trainyard: 'Железнодорожное депо', Powerplant: 'Электростанция', 'Water Treatment': 'Очистные сооружения', 'Nuclear Missile Silo': 'Ракетная шахта', Excavator: 'Экскаватор', 'Large Oilrig': 'Большая нефтевышка', 'Small Oilrig': 'Малая нефтевышка', 'Underwater Lab': 'Подводная лаборатория', 'Military Base': 'Военная база', 'Arctic Research Base': 'Арктическая база', 'Sphere Tank': 'Купол', 'Satellite Dish': 'Спутниковые тарелки', 'Sewer Branch': 'Канализация', Junkyard: 'Свалка', Radtown: 'Радтаун', 'Large Harbor': 'Большой порт', 'Small Harbor': 'Малый порт', 'Ferry Terminal': 'Паромный терминал', Outpost: 'Город NPC', 'Bandit Town': 'Лагерь бандитов', 'Bandit Camp': 'Лагерь бандитов', 'Fishing Village': 'Рыбацкая деревня', Ranch: 'Ранчо', 'Large Barn': 'Большой амбар', Supermarket: 'Супермаркет', 'Gas Station': 'Заправка', Warehouse: 'Склад', Lighthouse: 'Маяк', 'Apartments Complex': 'Жилой комплекс', 'Sulfur Quarry': 'Серный карьер', 'Hqm Quarry': 'Карьер МВК', 'Stone Quarry': 'Каменный карьер' };
+const DAYS = { MO: 'понедельник', TU: 'вторник', WE: 'среда', TH: 'четверг', FR: 'пятница', SA: 'суббота', SU: 'воскресенье' };
+const WIPES = { map: 'карта', full: 'карта и чертежи', bp: 'чертежи' };
+function scheduleText(w) {
+  const weeks = (w.weeks || []).slice(0, 5), on = weeks.map((v, i) => v && i + 1).filter(Boolean), often = on.length >= 4 && weeks.slice(0, 4).every(Boolean) ? 'каждую неделю' : on.length ? `${on.join(' и ')}-я неделя месяца` : '';
+  return [(w.days || []).map(d => DAYS[d] || d).join(', '), `${String(w.hour ?? 0).padStart(2, '0')}:${String(w.minute ?? 0).padStart(2, '0')}`, often, WIPES[w.type]].filter(Boolean).join(', ');
+}
+function serverView(r) {
+  shown = Object.assign(r, { days: 7 });
+  const s = r.server, m = r.more, live = s.status === 'online', here = data.players.filter(p => p.state === 'rust' && p.here?.place === s.addr), yes = v => (v ? 'да' : 'нет'), times = v => `${n1(v)}x`;
+  document.title = `${s.name} · Трекер Rust`;
+  const act = (tag, attrs, name, text) => `<${tag} class="act" ${attrs}><i>${icon(name, 18)}</i>${text}</${tag}>`, out = 'target="_blank" rel="noopener noreferrer"';
+  const tile = (big, text, sub = '') => `<div class="tile"><b>${big}</b><span>${text}</span>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  const daily = r.daily.length ? r.daily.reduce((n, p) => n + p[1], 0) / r.daily.length : 0;
+  const rules = [['Тип', TYPES[s.type]], ['Режим', s.pve ? 'PvE' : m && 'PvP'], ['Размер команды', s.group ? (s.group === 1 ? 'только соло' : `до ${s.group}`) : m && 'без ограничения'], ...(m?.rates ? [['Добыча', m.rates.gather], ['Скрап', m.rates.scrap], ['Компоненты', m.rates.component], ['Скорость крафта', m.rates.craft]].map(([k, v]) => [k, v && times(v)]) : []),
+    ['Плата за содержание базы', m?.upkeep != null && `${n0(m.upkeep * 100)}%`], ['Гниение', m?.decay != null && times(m.decay)], ['Чертежи', m?.blueprints != null && (m.blueprints ? 'нужно изучать' : 'открыты')], ['Киты', m?.kits != null && yes(m.kits)], ['Только для премиум-аккаунтов', m && yes(s.premium)]].filter(x => x[1]);
+  const all = Object.entries(m?.monuments || {}), known = all.filter(([k]) => MONUMENTS[k]), rest = all.filter(([k]) => !MONUMENTS[k]), chip = (name, n) => `<span>${esc(name)}${n > 1 ? ` <b>×${n}</b>` : ''}</span>`;
+  const tech = m ? [['Адрес', `${s.addr}${m.host ? `<br>${esc(m.host)}` : ''}`], ['FPS сервера', m.fps != null && `${n0(m.fps)}${m.fpsAvg ? `, в среднем ${n0(m.fpsAvg)}` : ''}`], ['Работает без перезапуска', m.uptime && span(m.uptime * 1000)], ['Объектов на карте', m.entities && n0(m.entities)], ['Версия игры', esc(m.version)], ['Отслеживается', m.since && `с ${date(m.since)}`]].filter(x => x[1]) : [['Адрес', s.addr]];
+  const card = (title, html) => (html ? `<section class="card"><h2>${title}</h2>${html}</section>` : ''), more = (title, html) => (html ? `<details class="card more"><summary>${title}${icon('down')}</summary>${html}</details>` : '');
+  const plan = [...(m?.schedule || []).map(w => `<li>${esc(scheduleText(w))}</li>`)].join('');
+  shell('servers', `<div class="band server-band"><div class="band-in"><div class="band-text"><h1>${esc(s.name)}</h1><div class="state">${pillHtml(live ? { kind: 'rust', pill: 'Работает' } : { kind: 'off', pill: 'Не в сети' })}<span class="dim">${[land(s.country), TYPES[s.type]].filter(Boolean).map(esc).join(' · ')}</span></div></div>
+      <div class="links acts">${act('a', `href="steam://connect/${s.addr}"`, 'send', 'Зайти')}${act('button', 'data-act="connect"', 'copy', 'Адрес')}${m?.site ? act('a', `href="${esc(m.site)}" ${out}`, 'ext', 'Сайт') : ''}${m?.rustmaps ? act('a', `href="${esc(m.rustmaps)}" ${out}`, 'ext', 'Карта') : ''}</div></div></div>`, `
+    ${r.full ? '' : '<div class="note"><p>Подробности сейчас недоступны, показываю то, что знает Steam.</p></div>'}
+    <div class="tiles">${tile(live ? `${n0(s.players)}<small>из ${n0(s.max)}</small>` : '–', 'играют сейчас', s.queue ? `в очереди ${n0(s.queue)}` : '')}${tile(s.wipe ? (Date.now() - new Date(s.wipe) < DAY ? 'Сегодня' : `${n0(Math.floor((Date.now() - new Date(s.wipe)) / DAY))}<small>${plural(Math.floor((Date.now() - new Date(s.wipe)) / DAY), 'день', 'дня', 'дней')} назад</small>`) : '–', 'последний вайп', s.wipe ? moment(s.wipe) : '')}${tile(s.next ? `<small class="first">${ahead(s.next)}</small>` : '–', 'следующий вайп', s.next ? moment(s.next) : '')}${tile(s.rank ? `#${n0(s.rank)}` : '–', 'место среди серверов Rust', daily ? `${n0(daily)} разных игроков в день` : '')}</div>
+    ${here.length || r.ours.length ? card('Наши здесь', `<div class="chips wide">${[...here.map(p => ({ ...p, on: true })), ...r.ours.filter(p => !here.some(h => h.steam_id === p.steam_id))].map(p => { const o = r.ours.find(x => x.steam_id === p.steam_id); return `<a class="chip ${p.on ? 'live' : ''}" href="#/p/${p.steam_id}" data-tip="${esc(`${p.nick}\n${p.on ? 'сейчас на сервере' : `был ${ago(p.last)}`}${o ? `\n${hours(o.sec * 1000)} за неделю` : ''}`)}">${face(p)}<span class="cut">${esc(p.nick)}</span>${o ? `<span class="was num">${hours(o.sec * 1000)}</span>` : ''}${p.on ? '<span class="dot"></span>' : ''}</a>`; }).join('')}</div>`) : ''}
+    ${r.history.length ? '<section class="card" id="online"></section>' : ''}
+    <div class="pair">${m ? card('Карта', `${m.thumb ? `<a class="map" href="${esc(m.rustmaps || m.thumb)}" ${out}><img src="${esc(m.thumb)}" alt="Карта сервера" loading="lazy"></a>` : ''}${table([['Размер', s.size && n0(s.size)], ['Сид', m.seed != null && String(m.seed)], ['Карта', m.map && m.map !== 'Procedural Map' && esc(m.map)]].filter(x => x[1]))}${known.length ? `<h3>Что на ней есть</h3>${`<div class="nicks marks">${known.sort((a, b) => MONUMENTS[a[0]].localeCompare(MONUMENTS[b[0]], 'ru')).map(([k, n]) => chip(MONUMENTS[k], n)).join('')}</div>${rest.length ? `<details><summary>Ещё ${rest.length}: пещеры, скалы, озёра</summary><div class="nicks marks">${rest.map(([k, n]) => chip(k, n)).join('')}</div></details>` : ''}`}` : ''}`) : ''}
+      <div>${card('Правила и множители', rules.length && table(rules))}${card('Расписание вайпов', plan || m?.wipes.length ? `${plan ? `<ul class="plan">${plan}</ul>${m.zone ? `<p class="sub">Время сервера: ${esc(m.zone)}</p>` : ''}` : ''}${m.wipes.length ? `<h3>Ближайшие</h3>${table(m.wipes.map(w => [moment(w.timestamp), WIPES[w.type] || 'вайп']))}` : ''}` : '')}</div></div>
+    ${r.top.length ? more('Кто больше всех играл за 30 дней', `<div class="tops">${table(r.top.map((x, i) => [`${i + 1}. ${x.steam ? `<a href="#/p/${x.steam}">${esc(x.nick)}</a>` : `<span class="nick">${esc(x.nick)}</span>`}`, hours(x.sec * 1000)]))}</div>`) : ''}
+    ${m && live ? more('Кто сейчас на сервере', '<div id="people"><button data-act="people">Показать список</button></div>') : ''}
+    ${m?.text ? more('Описание сервера', `<div class="about">${esc(m.text)}</div>`) : ''}
+    ${more('Техническое', `<div>${table(tech)}${r.outages?.list.length ? `<h3>Последние отключения</h3>${table(r.outages.list.map(([a, b]) => [moment(a), b ? span(new Date(b) - new Date(a)) : 'до сих пор']))}` : ''}</div>`)}`);
   setPlaces(app);
+  onlineView();
+}
+function onlineView() {
+  const box = document.getElementById('online'), h = shown.history;
+  if (!box) return;
+  const day = shown.days === 30, high = Math.max(shown.server.max, ...h.map(p => p[3] ?? p[1]), 1), from = h[0]?.[0], to = h.at(-1)?.[0], step = h.length > 1 ? h[1][0] - h[0][0] : HOUR, end = to + step;
+  const best = Math.max(...h.map(p => p[3] ?? p[1])), mean = h.reduce((n, p) => n + p[1], 0) / (h.length || 1);
+  const ticks = shown.days === 1 ? h.filter(p => new Date(p[0]).getHours() % (innerWidth < 700 ? 6 : 3) === 0).map(p => ({ t: p[0], text: time(p[0]) })) : dateTicks(from, end).filter(k => k.t >= from), at = t => ((t - from) / (end - from) * 100).toFixed(3);
+  box.innerHTML = `<div class="split first"><h2>Сколько играют</h2>${switcher('online', [[1, 'Сутки'], [7, '7 дней'], [30, '30 дней']], shown.days)}</div>
+    ${h.length ? `<div class="sums"><div><b>${n0(mean)}</b><span>в среднем</span></div><div><b>${n0(best)}</b><span>больше всего</span></div></div>
+    <div class="online-box"><span class="seats">${n0(high)}</span><div class="online ${h.length > 60 ? 'dense' : ''}">${h.map(p => `<div data-tip="${day ? date(p[0]) : `${date(p[0])}, ${time(p[0])}–${time(p[0] + step)}`}\nв среднем ${n0(p[1])}${p[3] != null ? `\nот ${n0(p[2])} до ${n0(p[3])}` : ''}"><i data-high="${(p[1] / high * 100).toFixed(1)}"></i></div>`).join('')}</div><div class="ticks">${ticks.map(k => `<span data-left="${at(k.t)}">${k.text}</span>`).join('')}</div></div>` : '<p class="dim">За этот срок данных нет.</p>'}`;
+  setPlaces(box);
+}
+function peopleView(list) {
+  const box = document.getElementById('people');
+  if (box) box.innerHTML = list.length ? `<p class="dim">${n0(list.length)} ${plural(list.length, 'игрок', 'игрока', 'игроков')}, сверху те, кто дольше в игре</p><div class="nicks people">${list.map(x => `<${x.steam ? `a class="now" href="#/p/${x.steam}"` : 'span'} data-tip="в игре ${span(Date.now() - new Date(x.start))}">${esc(x.nick) || 'без ника'}</${x.steam ? 'a' : 'span'}>`).join('')}</div>` : '<p class="dim">Список сейчас пуст.</p>';
 }
 
 // ---------- Уведомления ----------
@@ -663,9 +751,10 @@ async function render() {
   try {
     if (!data) { app.innerHTML = '<p class="wait dim">Загрузка…</p>'; await load(); }
     if (!data) return;
-    if (tab === 'p') { app.querySelector('main')?.setAttribute('aria-busy', 'true'); const p = await call('profile', { id }); if (mine === turn) playerView(p); }
+    if (tab === 'p') { busy(); const p = await call('profile', { id }); if (mine === turn) playerView(p); }
     else if (tab === 'squad') { const r = await call('squad', { name: decodeURIComponent(id || '') }); if (mine === turn) squadView(r); }
-    else if (tab === 'servers') { look.all = false; const r = await call('servers', { days: played?.days || 7 }); if (mine === turn) serversView(r); }
+    else if (tab === 'servers') { busy(); const r = await call('servers', { ...wanted }); if (mine === turn) serversView(r); }
+    else if (tab === 'server') { busy(); const r = await call('server', { addr: id }); if (mine === turn) serverView(r); }
     else if (tab === 'events') { const l = await call('events'); if (mine === turn) eventsView(l); }
     else if (tab === 'search') {
       const q = decodeURIComponent(id || '');
@@ -685,6 +774,7 @@ async function render() {
     else app.innerHTML = `<div class="login"><h1>Не получилось загрузить</h1><p>${esc(e.message)}</p><button data-act="retry">Повторить</button></div>`;
   }
 }
+const busy = () => { const m = app.querySelector('main'); if (m) m.setAttribute('aria-busy', 'true'); else shell('', '', '<p class="wait dim">Загрузка…</p>'); };
 async function refresh() {
   if (!token || !data || document.hidden || shared) return;
   try { await load(); } catch { return syncText(); }
@@ -697,6 +787,7 @@ async function refresh() {
 }
 const forms = {
   async find(f) { const next = `#/search/${encodeURIComponent(f.q.trim())}`; if (location.hash === next) await render(); else location.hash = next; },
+  async servers_find(f) { wanted = { ...wanted, q: f.q.trim() }; await render(); },
   async save(f) { await call('save', { ...f, id: current.player.id, scope: current.player.where }); await load(); await render(); toast('Сохранено'); },
   async follow_many(f, all) {
     const r = await call('follow_many', { grp: f.grp, list: [...all.getAll('pick'), f.list].join('\n') });
@@ -727,11 +818,14 @@ const acts = {
     toast(!on ? offNote(current.player.id) : heard(data.me) ? 'Напишу вам в личку' : 'Отмечен, но отправка выключена: включите её под колокольчиком');
     await load();
   },
-  async share_list() {
-    if (!confirm(`Добавить всех игроков из вашего списка (${data.mine}) в общий? Его видят и меняют все граждане SPQR. Ваши заметки останутся только у вас.`)) return;
-    const r = await call('share_list'); await load(); await render();
-    toast(r.added ? `Добавлено в общий список: ${r.added}` : 'Все ваши игроки уже в общем списке');
+  async share_picked() {
+    const names = data.players.filter(p => picked.has(p.id)).map(p => p.nick);
+    if (!confirm(`Добавить в общий список: ${names.join(', ')}?\n\nЕго видят и меняют все граждане SPQR. У вас они тоже останутся, ваши заметки никто не увидит.`)) return;
+    const r = await call('share_list', { ids: [...picked] }); picked.clear(); await load(); await render();
+    toast(`Добавлено в общий список: ${r.added}`);
   },
+  pick_none() { picked.clear(); listView(); },
+  pick_all() { for (const x of document.querySelectorAll('[data-pick]:not([data-pick=all], :disabled)')) picked.add(x.dataset.pick); listView(); },
   async probe(b) { await sendProbe(b.dataset.kinds.split(',')); toast(sent[0].fail ? 'Дошло не всё, смотрите ниже' : 'Отправлено, проверьте личку'); },
   async probe_team() {
     for (const [i, [k, count]] of [['join', 1], ['join', 2], ['leave', 1], ['leave', 0]].entries()) { if (i) await new Promise(f => setTimeout(f, 4000)); await sendProbe([k], null, { team: 'Тестовая команда', count }); }
@@ -742,7 +836,7 @@ const acts = {
     for (const k of ['join', 'move', 'leave']) { if (k !== 'join') await new Promise(f => setTimeout(f, 5000)); await sendProbe([k], k === 'join' ? from : to); }
     toast('Сценарий закончен');
   },
-  async scope(b) { scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
+  async scope(b) { picked.clear(); scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
   async spqr() { await enterSpqr(); await render(); },
   spqr_open() { toast('Войдите на сайте SPQR, трекер откроется сам'); },
   async share() {
@@ -773,8 +867,11 @@ const acts = {
   period(b) { look.days = Number(b.dataset.v); look.all = false; chartsView(); },
   lane(b) { look.only = look.only === b.dataset.key ? null : b.dataset.key; chartsView(); },
   all_servers() { look.all = !look.all; chartsView(); },
-  more_servers() { look.all = !look.all; played.sessions && serversView(played); },
-  async servers_days(b) { serversView(await call('servers', { days: Number(b.dataset.v) })); },
+  async servers_view(b) { wanted = { ...wanted, view: b.dataset.v, q: '' }; await render(); },
+  async servers_reset() { wanted = { ...wanted, q: '' }; await render(); },
+  async online(b) { const r = await call('server_online', { addr: shown.server.addr, days: Number(b.dataset.v) }); shown.history = r.history; shown.days = r.days; onlineView(); },
+  async people() { const r = await call('server_people', { addr: shown.server.addr }); peopleView(r.list); },
+  async connect() { await navigator.clipboard.writeText(`client.connect ${shown.server.addr}`); toast('Команда для консоли скопирована. В игре нажмите F1 и вставьте'); },
   async guess_again() { document.getElementById('guesses').innerHTML = '<p class="dim">Ищу похожих…</p>'; await loadGuesses(true); },
   async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); await load(); await render(); toast('Готово, история загружена'); },
   async drop_key() { await call('steam_key', { key: '' }); await load(); settingsView(); },
@@ -820,7 +917,7 @@ const offNote = id => data.players.some(p => String(p.id) === String(id) && p.gr
 async function saveBell(box) {
   try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
-document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } });
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 20_000);

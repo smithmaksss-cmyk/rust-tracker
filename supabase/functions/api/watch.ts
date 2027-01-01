@@ -30,7 +30,8 @@ export function decide(prev: Mark | null, s: Says, bm: Site | null, now: number)
   } else if (s === "?") {
     if (changed) m.wait = isAddr(prev.s) && !!m.place;
     else if (m.wait) { m.wait = false; if (m.place) go("", m.sAt); }
-    else if (!m.place && !m.seen && now - m.sAt > 4 * MIN) go("rust", now);
+    // Списки серверов его знают, но сейчас нигде не видят: он в меню или ещё заходит, скрытый сервер не выдумываем
+    else if (!m.place && !m.seen && !bm && now - m.sAt > 4 * MIN) go("rust", now);
   } else {
     m.wait = false;
     if (m.place && changed && !(s === null && open)) go("", now);

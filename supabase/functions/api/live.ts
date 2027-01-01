@@ -11,8 +11,8 @@ export const hasLive = () => !!token();
 class Refused extends Error { constructor(public status: number, m: string) { super(m); } }
 let left = 300;
 // deno-lint-ignore no-explicit-any
-type Json = any;
-async function get(path: string): Promise<Json> {
+export type Json = any;
+export async function get(path: string): Promise<Json> {
   const r = await fetch(path.startsWith("http") ? path : API + path, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(20_000) });
   left = Number(r.headers.get("x-rate-limit-remaining") ?? left);
   const t = await r.text();
@@ -36,14 +36,14 @@ async function save(list: Row[], now: Date) {
     select p, n, min(s), max(coalesce(e, ${now})) from jsonb_to_recordset(${data}) as x(p bigint, s timestamptz, e timestamptz, n text) where n <> '' group by p, n order by p, n
     on conflict (id, nick) do update set first = least(tracker.people.first, excluded.first), last = greatest(tracker.people.last, excluded.last)`;
 }
-const isRust = (s: Json) => s.type === "server" && s.relationships?.game?.data?.id === "rust";
-async function saveVenues(list: Json[]) {
+export const isRust = (s: Json) => s.type === "server" && s.relationships?.game?.data?.id === "rust";
+export async function saveVenues(list: Json[]) {
   const v = list.map((x) => ({ id: x.id, name: str(x.attributes?.name, 200), addr: x.attributes?.ip ? `${x.attributes.ip}:${x.attributes.port}` : "" }));
   if (v.length) await sql`insert into tracker.venues (id, name, addr) select distinct on (id) id, name, addr from jsonb_to_recordset(${sql.json(v)}) as x(id bigint, name text, addr text) order by id
     on conflict (id) do update set name = excluded.name, addr = excluded.addr where (tracker.venues.name, tracker.venues.addr) is distinct from (excluded.name, excluded.addr)`;
 }
-async function venueOf(addr: string): Promise<string | null> {
-  const [known] = await sql`select id from tracker.venues where addr = ${addr} limit 1`;
+export async function venueOf(addr: string): Promise<string | null> {
+  const [known] = await sql`select id from tracker.venues n where addr = ${addr} order by (select max(start) from tracker.visits where venue = n.id) desc nulls last, id desc limit 1`;
   if (known) return known.id;
   const r = await get(`/servers?filter[game]=rust&filter[search]=${encodeURIComponent(`"${addr}"`)}&page[size]=5&fields[server]=name,ip,port`);
   const hit = r.data.find((s: Json) => `${s.attributes.ip}:${s.attributes.port}` === addr);
@@ -73,11 +73,12 @@ async function loadAll(person: string) {
 export const forget = async (person: string | null) => {
   if (person) for (const [t, c] of [["visits", "person"], ["people", "id"], ["person_info", "id"]]) await sql`delete from ${sql(`tracker.${t}`)} where ${sql(c)} = ${person}`;
 };
-// Последние сеансы тех, кто в трекере. За кем следят с уведомлениями, тех чаще; only: открыли страницу игрока
+// Последние сеансы тех, кто в трекере. Чаще тех, за кем следят с уведомлениями и чей сервер в Steam не виден; only: открыли страницу игрока
 export async function liveCheck(problems: Set<string>, now: Date, only?: string) {
   if (!hasLive()) return;
   const due = await sql`select p.id, p.person, coalesce((i.data->>'full')::boolean, false) as full, a.yes from tracker.players p left join tracker.person_info i on i.id = p.person
-    cross join lateral (select exists (select 1 from tracker.alerts where player_id = p.id) or exists (select 1 from tracker.team_watch w join tracker.lists l on l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end where l.player_id = p.id) as yes) a
+    cross join lateral (select exists (select 1 from tracker.alerts where player_id = p.id) or exists (select 1 from tracker.team_watch w join tracker.lists l on l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end where l.player_id = p.id)
+      or p.mark->>'s' = '?' or not p.is_public as yes) a
     where p.person is not null and p.idle_since is null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${now}::timestamptz - case when a.yes then interval '25 seconds' else interval '100 seconds' end) order by a.yes desc, p.visits_at nulls first limit 60`;
   await each([...due], 6, async (p) => {
     try {
