@@ -3,7 +3,7 @@ import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, s
 import { record } from "./deep.ts";
 import { findPerson, forget, guessesFor, hasLive, hereNow, link, linkPlayers, liveCheck, personFrom } from "./live.ts";
 import { type Happened, note, presence as presenceEvents } from "./events.ts";
-import { begin, botStart, botStop, byButton, byCode, checkRoles, fromBot, inList, limits, listOf, notify, seenBy, setAlerts, testAlert, tidy, type User } from "./people.ts";
+import { begin, botStart, botStop, byButton, byCode, bySite, checkRoles, fromBot, inList, limits, listOf, notify, seenBy, setAlerts, testAlert, tidy, type User } from "./people.ts";
 import { aliases, banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
@@ -217,7 +217,7 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     ]);
     const o = Object.fromEntries(s.map((x) => [x.k, x.v]));
     const [seen, total] = (o.addr_stats ?? "0:0").split(":").map(Number);
-    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, alerts: u.alerts, kinds: u.kinds } };
+    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, spqr: !!u.discord_id, alerts: u.alerts, kinds: u.kinds } };
   },
   // Поиск: сначала свои игроки (и их старые ники), потом люди из Steam; кто сейчас в Rust, выше
   async search(a, u) {
@@ -393,12 +393,13 @@ Deno.serve(async (req) => {
       if (!s) throw new Bad("Ссылка на отчёт больше не работает: она действует 3 дня", 404);
       return send(await profileOf(s.steam_id, null));
     }
+    if (a.action === "tg_begin") return send(await begin(a, ip));
+    if (a.action === "tg_code") return send(await byCode(a));
     if (a.action === "tg_open") return send(await byButton(a));
+    if (a.action === "spqr") return send(await bySite(a, ip));
     const token = await sha(req.headers.get("x-token") ?? "");
-    const [user] = await sql<(User & { off_since: Date | null })[]>`with t as (update tracker.tokens set used = now() where hash = ${token} returning user_id) select u.id, u.tg_id, u.name, u.owner, u.alerts, u.kinds, u.off_since from t join tracker.users u on u.id = t.user_id`;
+    const [user] = await sql<(User & { off_since: Date | null })[]>`with t as (update tracker.tokens set used = now() where hash = ${token} returning user_id) select u.id, u.tg_id, u.discord_id, u.name, u.owner, u.alerts, u.kinds, u.off_since from t join tracker.users u on u.id = t.user_id`;
     const ok = user && !user.off_since ? user : null;
-    if (a.action === "tg_begin") return send(await begin(a, ip, ok));
-    if (a.action === "tg_code") return send(await byCode(a, ok));
     if (user?.off_since) throw new Bad("Доступ закрыт: трекер открыт гражданам и сенаторам SPQR", 401);
     if (!ok) throw new Bad("Войдите заново", 401);
     if (a.action === "logout") { await sql`delete from tracker.tokens where hash = ${token}`; return send({}); }

@@ -1,5 +1,5 @@
 'use strict';
-const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', BOT = 'SPQRust_App';
+const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', BOT = 'SPQRust_App', SPQR = '/SPQR/', SPQR_KEY = 'sb-caevkajdjnblyrrhlvgp-auth-token';
 const HOUR = 3_600_000, DAY = 24 * HOUR, STALE = 10 * 60_000;
 const app = document.getElementById('app');
 
@@ -7,7 +7,7 @@ const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
 let token = store.get('tracker-token') || '';
-const setToken = t => { token = t; store.set('tracker-token', t || null); knock = newKnock(); };
+const setToken = t => { token = t; store.set('tracker-token', t || null); if (t) store.set('tracker-out', null); knock = newKnock(); };
 let scope = store.get('tracker-list') === 'all' ? 'all' : 'mine'; // какой список открыт: свой или общий
 
 let toastTimer;
@@ -115,14 +115,32 @@ function loginView() {
   app.innerHTML = code
     ? `<form class="login" data-form="setup"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Придумайте пароль</h1><p class="dim">Не короче 10 символов. С ним будете входить вы и тот, кому вы его дадите.</p>
        <input type="hidden" name="code" value="${esc(code)}"><label>Пароль<input name="password" type="password" minlength="10" autocomplete="new-password" required autofocus></label><button class="main">Сохранить и войти</button></form>`
-    : `<div class="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1>${knock.sent ? codeForm() : tgButton('Войти через Telegram')}
+    : `<div class="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1>${loginNote ? `<p class="warn">${esc(loginNote)}</p>` : ''}${knock.sent ? codeForm() : `${spqrButton('Войти через SPQR')}${tgButton('Войти через Telegram')}`}
        <details><summary>Войти по паролю</summary><form class="stack" data-form="login"><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form></details></div>`;
+}
+// Сайт SPQR живёт на том же адресе, поэтому его вход виден и здесь. Продлевает его библиотека самого сайта
+let loginNote = '', tried = false, spqrDb;
+const hasSpqr = () => !!store.get(SPQR_KEY);
+const spqrButton = text => `<a class="button main" ${hasSpqr() ? 'href="#/" data-act="spqr"' : `href="${SPQR}#/me" target="_blank" data-act="spqr_open"`}><img src="img/shield.webp" alt="" width="12" height="23">${text}</a>`;
+async function enterSpqr() {
+  tried = true; loginNote = '';
+  try {
+    if (!spqrDb) {
+      const lib = new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src: `${SPQR}vendor/supabase.js`, onload: ok, onerror: no })));
+      const [conf] = await Promise.all([import(`${SPQR}js/config.js`), lib]);
+      spqrDb = window.supabase.createClient(conf.SUPABASE_URL, conf.SUPABASE_KEY, { auth: { flowType: 'pkce', autoRefreshToken: false, detectSessionInUrl: false } });
+    }
+  } catch { throw new Error('Сайт SPQR не отвечает'); }
+  const jwt = (await spqrDb.auth.getSession()).data.session?.access_token;
+  if (!jwt) throw new Error('Вход на сайте SPQR закончился. Войдите там ещё раз');
+  setToken((await call('spqr', { jwt })).token);
+  data = null;
 }
 // Вход через бота: код в ссылке и ключ придумывает браузер, ключ остаётся в нём. Бот присылает код, его вписывают здесь
 const hex = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
 const newKnock = () => ({ start: hex(), key: hex(), sent: false });
 let knock = newKnock();
-const tgButton = text => `<a class="button main" data-act="knock" href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">${icon('send')}${text}</a>`;
+const tgButton = text => `<a class="button" data-act="knock" href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">${icon('send')}${text}</a>`;
 const codeForm = () => `<form class="stack" data-form="code"><p>Нажмите «Старт» в боте и впишите код из его сообщения.</p><label>Код<input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus></label><button class="main">Готово</button><a href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">Открыть бота ещё раз</a><button type="button" class="plain small" data-act="knock_again">Начать заново</button></form>`;
 
 // ---------- Игроки ----------
@@ -577,7 +595,7 @@ async function readLog(file) {
 // ---------- Настройки ----------
 const KINDS = [['join', 'Зашёл в Rust'], ['leave', 'Вышел'], ['move', 'Сменил сервер'], ['nick', 'Сменил ник'], ['ban', 'Получил бан']];
 function telegramHtml(me) {
-  if (!me.tg) return `<p>Бот SPQR напишет, когда игрок зайдёт, выйдет или сменит сервер.</p>${knock.sent ? codeForm() : `<div>${tgButton('Подключить Telegram')}</div>`}`;
+  if (!me.tg) return `<p>Бот SPQR напишет, когда игрок зайдёт, выйдет или сменит сервер.</p>${me.spqr ? `<p>Привяжите Telegram <a href="${SPQR}#/me" target="_blank">в профиле SPQR</a>. Здесь он появится сам в течение 10 минут.</p>` : `<div>${spqrButton('Подключить аккаунт SPQR')}</div>`}`;
   return `<label class="check"><input type="checkbox" data-alert="on" ${me.alerts ? 'checked' : ''}> Присылать уведомления</label>
     <div class="checks" ${me.alerts ? '' : 'hidden'}>${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
     <p class="dim">О ком писать, выбираете сами: кнопка «Уведомлять» на странице игрока.</p><button data-act="test_alert">Проверить</button>`;
@@ -614,6 +632,11 @@ async function render() {
     history.replaceState(null, '', '#/');
     try { setToken((await call('tg_open', { open: id })).token); data = null; } catch (e) { toast(e.message); }
     return void await render();
+  }
+  if (tab !== 'setup' && !token && !tried && hasSpqr() && !store.get('tracker-out')) {
+    app.innerHTML = '<p class="wait dim">Вхожу через SPQR…</p>';
+    try { await enterSpqr(); } catch (e) { loginNote = e.message; }
+    if (mine !== turn) return;
   }
   if (tab === 'setup' || !token) return loginView();
   try {
@@ -654,7 +677,7 @@ const forms = {
   async login(f) { setToken((await call('login', f)).token); data = null; await render(); },
   async code(f) {
     const r = await call('tg_code', { key: knock.key, code: f.code });
-    if (r.token) { setToken(r.token); data = null; await render(); } else { knock = newKnock(); await load(); await render(); toast('Telegram подключён'); }
+    setToken(r.token); data = null; await render();
   },
   async find(f) { const next = `#/search/${encodeURIComponent(f.q.trim())}`; if (location.hash === next) await render(); else location.hash = next; },
   async save(f) { await call('save', { ...f, id: current.player.id, scope: current.player.where }); await load(); await render(); toast('Сохранено'); },
@@ -698,9 +721,11 @@ const acts = {
   async knock() {
     if (knock.sent) return;
     await call('tg_begin', { start: knock.start, key: knock.key }); knock.sent = true;
-    if (token) settingsView(); else loginView();
+    loginView();
   },
-  knock_again() { knock = newKnock(); if (token) settingsView(); else loginView(); },
+  knock_again() { knock = newKnock(); loginView(); },
+  async spqr() { await enterSpqr(); await render(); },
+  spqr_open() { toast('Войдите на сайте SPQR, трекер откроется сам'); },
   async share() {
     const r = await call('share', { id: current.player?.steam_id || current.steam.id });
     await navigator.clipboard.writeText(`${location.origin}${location.pathname}#/r/${r.token}`);
@@ -718,7 +743,7 @@ const acts = {
   async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); await load(); await render(); toast('Готово, история загружена'); },
   async add_killer(b) { await call('follow', { id: b.dataset.id, grp: 'Убийцы' }); await load(); killsView(); toast('Добавлен в группу «Убийцы»'); },
   async drop_key() { await call('steam_key', { key: '' }); await load(); settingsView(); },
-  async logout() { await call('logout').catch(() => {}); setToken(''); data = null; await render(); },
+  async logout() { await call('logout').catch(() => {}); setToken(''); store.set('tracker-out', '1'); data = null; await render(); },
   async retry() { await render(); },
 };
 async function guarded(button, fn) {
@@ -748,7 +773,11 @@ async function saveAlerts(box) {
   try { await call('alerts', { on: on('on'), kinds: KINDS.map(k => k[0]).filter(on) }); await load(); document.querySelector('.checks').hidden = !data.me.alerts; } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
 // Вошли в соседней вкладке кнопкой из бота: эта тоже открывается
-addEventListener('storage', e => { if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); } });
+addEventListener('storage', async e => {
+  // Или вошли на сайте SPQR в соседней вкладке
+  if (e.key === SPQR_KEY && e.newValue && !token) { try { await enterSpqr(); } catch (err) { loginNote = err.message; } return void render(); }
+  if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); }
+});
 document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
