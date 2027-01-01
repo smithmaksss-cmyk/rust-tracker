@@ -227,6 +227,25 @@ const count = Math.min(5, num(a.count)), names = [nick, "Второй", "Тре�
   async leave_squad(a, u) { const p = await one(u, a.id); await sql`update tracker.lists set grp = '' where player_id = ${p.id} and user_id is not distinct from ${listOf(u, a)}::bigint`; return {}; },
   watch_team: (a, u) => watchTeam(u, a),
   rename_team: (a, u) => renameTeam(u, a),
+  // Свою команду сделать общей вместе со всеми игроками. Без sure только отвечаем, что изменится
+  async share_team(a, u) {
+    const grp = str(a.name, 40), mine = sql`user_id = ${u.id} and grp = ${grp}`;
+    const l = await sql`select p.nick, m.note <> '' as noted, coalesce(c.grp, '') as other from (select * from tracker.lists where ${mine}) m join tracker.players p on p.id = m.player_id
+      left join tracker.lists c on c.player_id = m.player_id and c.user_id is null order by p.nick`;
+    if (!grp || !l.length) throw new Bad("В этой команде никого нет", 404);
+    if (a.sure !== true) return { count: l.length, noted: l.filter((x) => x.noted).length, busy: l.filter((x) => x.other && x.other !== grp).map((x) => ({ nick: x.nick, grp: x.other })),
+      same: (await sql`select 1 from tracker.lists where user_id is null and grp = ${grp} limit 1`).length > 0 };
+    await sql.begin(async (t) => {
+      await t`insert into tracker.lists (user_id, player_id, grp) select null, player_id, grp from tracker.lists where ${mine} on conflict (user_id, player_id) do update set grp = excluded.grp`;
+      await t`insert into tracker.team_watch select user_id, true, grp from tracker.team_watch where ${mine} and not common on conflict do nothing`;
+      await t`delete from tracker.team_watch where ${mine} and not common`;
+      // Личная заметка видна только в своём списке, поэтому игрок с ней остаётся и там
+      await t`delete from tracker.lists where ${mine} and note = ''`;
+      await t`update tracker.lists set grp = '' where ${mine}`;
+    });
+    await tidy();
+    return {};
+  },
   async squad(a, u) {
     const grp = str(a.name, 40);
     const members = await sql`select p.id, steam_id, nick, avatar, is_public, state, presence, title, title_since, title_min, person, checked, ${since} as since, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p join ${inList(listOf(u, a))} l on l.player_id = p.id where l.grp = ${grp} order by nick`;

@@ -522,7 +522,7 @@ function raidWindow(members, sessions) {
 }
 
 let squad = null;
-const teamBand = r => { const on = upIn(r.members); return band(esc(r.name), { count: `${on} из ${r.members.length}`, lead: pillHtml(on ? { kind: 'rust', pill: 'На сервере' } : { kind: 'off', pill: 'Никого на сервере' }), side: `<button class="act" data-act="watch_team" aria-pressed="${r.watched}"><i>${icon('bell', 18)}</i>Следить за командой</button>` }); };
+const teamBand = r => { const on = upIn(r.members); return band(esc(r.name), { count: `${on} из ${r.members.length}`, lead: pillHtml(on ? { kind: 'rust', pill: 'На сервере' } : { kind: 'off', pill: 'Никого на сервере' }) + (scope === 'all' ? ' <span class="dim">Общая команда</span>' : ''), side: `${scope === 'mine' ? `<button class="act" data-act="share_team"><i>${icon('players', 18)}</i>Сделать общей</button>` : ''}<button class="act" data-act="watch_team" aria-pressed="${r.watched}"><i>${icon('bell', 18)}</i>Следить за командой</button>` }); };
 function mateHtml(m) {
   const t = tone(m), st = stateOf(m, m.here), line = t === 'on' ? [m.here.label || 'Сервер скрыт', span(Math.max(0, Date.now() - new Date(m.here.start)))] : t === 'near' ? [m.state === 'rust' ? 'В Rust, сервер не виден' : st.pill, ''] : [m.state === 'other' ? st.text : st.pill, m.state === 'other' ? st.sub : st.text];
   return `<a class="mate ${t}" href="#/p/${m.steam_id}">${face(m)}<span class="cut"><b class="cut">${esc(m.nick)}</b><span class="cut">${esc(line[0])}</span>${line[1] ? `<span class="cut">${esc(line[1])}</span>` : ''}</span></a>`;
@@ -757,6 +757,16 @@ const acts = {
     await call('watch_team', { name: squad.name, on });
     squad.watched = on; b.setAttribute('aria-pressed', on); await load();
     toast(!on ? TEAM_OFF : heard(data.me) ? 'Буду писать о каждом из команды и сколько их на сервере' : 'Слежу, но отправка выключена: включите её под колокольчиком');
+  },
+  async share_team() {
+    const { name } = squad, r = await call('share_team', { name });
+    const text = [`Сделать команду «${name}» общей? Она и все её игроки (${r.count}) перейдут из вашего списка в общий. Его видят и меняют все граждане SPQR.`,
+      r.same && 'В общем списке уже есть команда с таким названием: они объединятся.',
+      r.busy.length && `Сейчас в других общих командах, перейдут в эту: ${r.busy.map(x => `${x.nick} («${x.grp}»)`).join(', ')}.`,
+      r.noted && `Ваши заметки другим не видны. Игроки с заметками (${r.noted}) останутся и в вашем списке.`].filter(Boolean).join('\n\n');
+    if (!confirm(text)) return;
+    await call('share_team', { name, sure: true });
+    scope = 'all'; store.set('tracker-list', scope); group = ''; await load(); await render(); toast('Команда теперь общая');
   },
   async drop_team() { if (!confirm(`Распустить команду «${squad.name}»? Игроки останутся в списке.`)) return; await call('rename_team', { name: squad.name, to: '' }); await load(); location.hash = '#/squads'; },
   async leave_squad(b) { await call('leave_squad', { id: b.dataset.id }); await load(); if (squad.members.length > 1) await render(); else location.hash = '#/squads'; },
