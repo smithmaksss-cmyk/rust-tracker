@@ -77,7 +77,7 @@ export const forget = async (person: string | null) => {
 export async function liveCheck(problems: Set<string>, now: Date, only?: string) {
   if (!hasLive()) return;
   const due = await sql`select p.id, p.person, coalesce((i.data->>'full')::boolean, false) as full from tracker.players p left join tracker.person_info i on i.id = p.person
-    where p.person is not null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${new Date(now.getTime() - 0.8 * MIN)}) order by p.visits_at nulls first limit 150`;
+    where p.person is not null and p.idle_since is null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${new Date(now.getTime() - 0.8 * MIN)}) order by p.visits_at nulls first limit 150`;
   let whole = 2;
   await each([...due], 6, async (p) => {
     try {
@@ -168,7 +168,7 @@ export async function linkPlayers(problems: Set<string>, now: Date) {
   const todo = await sql`select p.id, p.person_not, p.session_id, s.id as sid, s.place, s.start, s.last, p.created,
       (select array_agg(nick) from tracker.nicks where player_id = p.id) as nicks
     from tracker.players p join lateral (select * from tracker.sessions where player_id = p.id and place like '%:%' and not tried and last > now() - interval '7 days' order by last desc limit 2) s on true
-    where p.person is null order by s.last desc limit 16`;
+    where p.person is null and p.idle_since is null order by s.last desc limit 16`;
   const done = new Set<string>();
   for (const t of todo) {
     if (left < 40 || done.has(t.id)) continue;
@@ -193,7 +193,7 @@ export async function linkPlayers(problems: Set<string>, now: Date) {
     } catch (e) { console.error(e); problems.add(trouble(e)); }
   }
   // Новые игроки, добавленные списком: ищем их историю по нескольку за проверку
-  for (const p of await sql`select id from tracker.players where person is null and visits_at is null order by id limit 3`) {
+  for (const p of await sql`select id from tracker.players where person is null and visits_at is null and idle_since is null order by id limit 3`) {
     if (left < 60) break;
     try { await findPerson(p.id); } catch (e) { console.error(e); problems.add(trouble(e)); }
   }

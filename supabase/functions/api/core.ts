@@ -1,4 +1,4 @@
-// Общее: база, ошибки для сайта, мелкие функции, вход по паролю.
+// Общее: база, ошибки для сайта, мелкие функции, вход по паролю (им входит владелец).
 import postgres from "npm:postgres@3.4.5";
 
 export const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 3, idle_timeout: 20 });
@@ -25,16 +25,16 @@ export function same(a: string, b: string) {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
-export async function newToken() {
+export async function newToken(userId: string) {
   const token = random(32);
-  await sql`insert into tracker.tokens (hash) values (${await sha(token)})`;
+  await sql`insert into tracker.tokens (hash, user_id) values (${await sha(token)}, ${userId})`;
   return token;
 }
 export async function setPassword(password: string) {
   if (password.length < 10) throw new Bad("Пароль должен быть не короче 10 символов");
   const salt = random(16);
   await saveSetting("password", `${salt}:${await passHash(password, salt)}`);
-  await sql`delete from tracker.tokens`;
+  await sql`delete from tracker.tokens where user_id = (select id from tracker.users where owner)`;
 }
 export async function guard(ip: string) {
   const [f] = await sql`select count(*) filter (where ip = ${ip} and at > now() - interval '15 minutes')::int as mine,

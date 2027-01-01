@@ -1,5 +1,5 @@
 'use strict';
-const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api';
+const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', BOT = 'SPQRust_App';
 const HOUR = 3_600_000, DAY = 24 * HOUR, STALE = 10 * 60_000;
 const app = document.getElementById('app');
 
@@ -7,7 +7,8 @@ const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
 let token = store.get('tracker-token') || '';
-const setToken = t => { token = t; store.set('tracker-token', t || null); };
+const setToken = t => { token = t; store.set('tracker-token', t || null); knock = newKnock(); };
+let scope = store.get('tracker-list') === 'all' ? 'all' : 'mine'; // какой список открыт: свой или общий
 
 let toastTimer;
 function toast(text) {
@@ -18,10 +19,10 @@ function toast(text) {
 async function call(action, args = {}) {
   let r, body;
   try {
-    r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ action, ...args }) });
+    r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ action, scope, ...args }) });
     body = await r.json();
   } catch { throw new Error('Нет связи с сервером трекера'); }
-  if (r.status === 401 && token && !['login', 'setup', 'shared'].includes(action)) { setToken(''); render(); }
+  if (r.status === 401 && token && !['login', 'setup', 'shared', 'tg_open'].includes(action)) { setToken(''); data = null; render(); toast(body.error); }
   if (!r.ok) throw new Error(body.error || 'Ошибка сервера');
   return body;
 }
@@ -69,6 +70,7 @@ const ICONS = {
   kills: 'M4 3.5l11.5 11.5M20 3.5L8.5 15M13 17.5l4.5-4.5M11 17.5L6.5 13M15.750 15.250l4 4.250M8.250 15.250l-4 4.250',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
   ext: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9', copy: 'M9 9h11v11H9zM5.5 15H4V4h11v1.5', redo: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', more: 'M5 12h.01M12 12h.01M19 12h.01', down: 'M6 9l6 6 6-6',
+  bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7zM10 20.5h4', common: 'M4 5h16M4 12h16M4 19h10', send: 'M21 4L3 11l6 2.5L17 7l-6 8 7 5z',
   lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
 };
 const icon = (name, size = 20) => `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${name === 'more' ? 3 : 1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
@@ -76,12 +78,14 @@ const wordmark = (tag = 'a') => `<${tag} class="wordmark" ${tag === 'a' ? 'href=
 const inside = (s, from, to) => Math.max(0, Math.min(new Date(s.last), to) - Math.max(new Date(s.start), from));
 
 // ---------- Состояние ----------
+const load = async () => { const d = await call('overview'); if (d.scope === scope) data = d; }; // пока грузили, список могли переключить
 let data = null, group = '', kills = null, found = null, shared = false;
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 
 const TABS = [['', 'Игроки', 'players'], ['squads', 'Составы', 'squads'], ['events', 'События', 'events'], ['servers', 'Серверы', 'servers'], ['kills', 'Кто меня убил', 'kills'], ['settings', 'Настройки', 'settings']];
 // Полоса под шапкой: заголовок страницы, число и действия
 const band = (title, { count = '', lead = '', side = '' } = {}) => `<div class="band"><div class="band-in"><div class="band-text"><h1>${title}${count === '' ? '' : ` <span class="gold">${count}</span>`}</h1>${lead ? `<div class="lead">${lead}</div>` : ''}</div>${side ? `<div class="links">${side}</div>` : ''}</div></div>`;
+const scopes = () => switcher('scope', [['mine', `Мой${data.mine ? ` · ${data.mine}` : ''}`], ['all', `Общий${data.common ? ` · ${data.common}` : ''}`]], scope);
 function shell(tab, top, html) {
   if (shared) {
     app.innerHTML = `<header class="top"><div class="top-in">${wordmark('span')}<span class="me dim">Отчёт об игроке</span></div></header>${top}<main>${html}</main>`;
@@ -111,8 +115,15 @@ function loginView() {
   app.innerHTML = code
     ? `<form class="login" data-form="setup"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Придумайте пароль</h1><p class="dim">Не короче 10 символов. С ним будете входить вы и тот, кому вы его дадите.</p>
        <input type="hidden" name="code" value="${esc(code)}"><label>Пароль<input name="password" type="password" minlength="10" autocomplete="new-password" required autofocus></label><button class="main">Сохранить и войти</button></form>`
-    : `<form class="login" data-form="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1><label>Пароль<input name="password" type="password" autocomplete="current-password" required autofocus></label><button class="main">Войти</button></form>`;
+    : `<div class="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1>${knock.sent ? codeForm() : tgButton('Войти через Telegram')}
+       <details><summary>Войти по паролю</summary><form class="stack" data-form="login"><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form></details></div>`;
 }
+// Вход через бота: код в ссылке и ключ придумывает браузер, ключ остаётся в нём. Бот присылает код, его вписывают здесь
+const hex = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+const newKnock = () => ({ start: hex(), key: hex(), sent: false });
+let knock = newKnock();
+const tgButton = text => `<a class="button main" data-act="knock" href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">${icon('send')}${text}</a>`;
+const codeForm = () => `<form class="stack" data-form="code"><p>Нажмите «Старт» в боте и впишите код из его сообщения.</p><label>Код<input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus></label><button class="main">Готово</button><a href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">Открыть бота ещё раз</a><button type="button" class="plain small" data-act="knock_again">Начать заново</button></form>`;
 
 // ---------- Игроки ----------
 const findForm = (q = '') => `<form class="bar find" data-form="find"><input name="q" type="search" value="${esc(q)}" placeholder="Ник, SteamID или ссылка на профиль" aria-label="Ник, SteamID или ссылка на профиль" autocomplete="off" required><button class="main">Найти</button></form>`;
@@ -121,8 +132,8 @@ function playersView() {
   document.title = 'Трекер Rust';
   const groups = [...new Set(data.players.map(p => p.grp).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   if (!groups.includes(group)) group = '';
-  shell('', band('Игроки', { count: data.players.length }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Состав"><option value="">Все составы</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
-    ${data.players.length ? '<div id="list"></div>' : '<div class="note"><p>Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока.</p></div>'}`);
+  shell('', band('Игроки', { count: data.players.length, side: scopes() }), `<div class="split first">${findForm()}${groups.length ? `<select id="grp" aria-label="Состав"><option value="">Все составы</option>${groups.map(g => `<option ${g === group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}${scope === 'mine' && data.players.length ? `<button class="plain" data-act="share_list">${icon('common')}Поделиться списком</button>` : ''}</div>
+    ${data.players.length ? '<div id="list"></div>' : `<div class="note"><p>${scope === 'mine' ? 'Вставьте ссылку на профиль Steam или SteamID, и трекер найдёт историю игрока. Ваш список видите только вы.' : 'Общий список видят и меняют все граждане SPQR. Пока он пуст.'}</p></div>`}`);
   listView();
 }
 function listView() {
@@ -139,7 +150,7 @@ function playerRows(box, list, extra = () => '') {
   box.innerHTML = `<div class="list"><div class="axis"><span>Игрок</span><span>Сервер</span><span>За сутки</span><span class="right">7 дней</span></div>
   <ul class="rows">${list.map(p => {
     const bars = p.ses.filter(s => new Date(s.last) > from).map(s => ({ left: Math.max(0, (new Date(s.start) - from) / DAY * 100), wide: inside(s, from, now) / DAY * 100, s })), st = stateOf(p, p.here), sub = p.sub ?? p.grp;
-    return `<li><a class="row" href="#/p/${p.steam_id}"><div class="person">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div><div class="under">${sub ? `<span class="sub cut">${esc(sub)}</span>` : ''}${pillHtml(st)}</div></div></div>
+    return `<li><a class="row" href="#/p/${p.steam_id}"><div class="person">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}${p.alert ? icon('bell', 15) : ''}</div><div class="under">${sub ? `<span class="sub cut">${esc(sub)}</span>` : ''}${pillHtml(st)}</div></div></div>
       <div class="where cut">${whereHtml(st)}</div>
       <div class="day" role="img" aria-label="За сутки ${hours(bars.reduce((n, b) => n + inside(b.s, from, now), 0))}">${bars.map(b => `<i data-left="${b.left.toFixed(2)}" data-wide="${b.wide.toFixed(2)}" data-tip="${esc(`${time(b.s.start)}–${time(b.s.last)}\n${placeText(b.s)}`)}"></i>`).join('')}</div>
       <div class="right num">${hours(p.ses.reduce((n, s) => n + inside(s, now - 7 * DAY, now), 0))}</div></a>${extra(p)}</li>`;
@@ -407,7 +418,7 @@ async function loadGuesses(again = false) {
   try {
     const r = await call('guesses', { id, again });
     if (location.hash !== hash) return;
-    if (r.linked) { data = await call('overview'); await render(); toast('Нашёл сам: история загружена'); } else guessesView(r.list);
+    if (r.linked) { await load(); await render(); toast('Нашёл сам: история загружена'); } else guessesView(r.list);
   } catch (e) { const box = document.getElementById('guesses'); if (box && location.hash === hash) box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
 }
 
@@ -415,6 +426,7 @@ function playerView(r) {
   r.sessions = unpack(r);
   current = Object.assign(r, { here: ['rust', 'menu'].includes(r.player?.state) && r.player.here });
   if (r.steam && !r.steam.hours) r.steam.hours = r.steam.hours2w = null; // скрытые часы Steam отдаёт нулём
+  if (r.player) { const where = scope === 'all' ? r.player.common ? 'all' : 'mine' : r.player.mine ? 'mine' : 'all'; Object.assign(r.player, { where }, where === 'all' ? r.player.common : r.player.mine); } // из какого списка заметка и состав
   const p = r.player, s = r.steam, id = p?.steam_id || s.id, nick = p?.nick || s.nick;
   document.title = `${nick} · Трекер Rust`;
   const open = p && r.here && r.sessions.find(x => Math.abs(x.start - new Date(p.here.start)) < 1000);
@@ -422,8 +434,9 @@ function playerView(r) {
   const g = s ? rates(s) : {}, danger = s && risk(r), nicks = r.nicks.length ? r.nicks : [{ nick }], blocked = '<b class="dim">скрыто</b>';
   const tile = (big, text, cls = '') => `<div class="tile ${cls}">${big}<span>${text}</span></div>`, more = (title, html) => (html ? `<details class="card more"><summary>${title}${icon('down')}</summary>${html}</details>` : '');
   const act = (tag, attrs, name, text) => `<${tag} class="act" ${attrs}><i>${icon(name, 18)}</i>${text}</${tag}>`;
+  const press = (on, attrs, name, text) => act('button', `${attrs} aria-pressed="${!!on}"`, name, text);
   shell('', `<div class="band person-band"><div class="band-in">${face({ avatar: s?.avatar || p?.avatar })}<div class="band-text"><h1>${esc(nick)}</h1>${stateHtml(st)}</div>
-      <div class="links">${p || shared ? '' : '<button class="main" data-act="follow">Следить</button>'}${act('a', `href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer"`, 'ext', 'Steam')}${shared ? '' : `${act('button', 'data-act="share"', 'copy', 'Поделиться')}${p?.grp ? act('a', `href="#/squad/${encodeURIComponent(p.grp)}"`, 'squads', esc(p.grp)) : ''}`}</div></div></div>`, `
+      <div class="links">${shared ? '' : `${p ? press(p.mine, 'data-act="join" data-list="mine"', 'players', 'Мой список') : '<button class="main" data-act="join" data-list="mine">Следить</button>'}${press(p?.common, 'data-act="join" data-list="all"', 'common', 'Общий список')}${p ? press(p.alert, 'data-act="alert"', 'bell', 'Уведомлять') : ''}`}${act('a', `href="https://steamcommunity.com/profiles/${id}" target="_blank" rel="noopener noreferrer"`, 'ext', 'Steam')}${shared ? '' : `${act('button', 'data-act="share"', 'copy', 'Поделиться')}${p?.grp && p.where === scope ? act('a', `href="#/squad/${encodeURIComponent(p.grp)}"`, 'squads', esc(p.grp)) : ''}`}</div></div></div>`, `
     ${r.problem ? `<p class="warn">${esc(r.problem)}</p>` : ''}
     ${s ? `<div class="tiles">${tile(s.hours === null ? blocked : `<b>${n0(s.hours)}</b>`, 'часов в Rust')}${tile(s.hours2w === null ? p && r.sessions.length ? `<b>${n0(union(r.sessions, Date.now() - 14 * DAY, Date.now()) / HOUR)}</b>` : blocked : `<b>${n0(s.hours2w)}</b>`, 'часов за 2 недели')}${tile(g.kd === undefined ? blocked : `<b>${n1(g.kd)}</b>`, 'K/D')}${tile(`<b><i class="mark">${danger.mark}</i>${danger.level}</b>`, 'риск', `risk ${danger.tone}`)}</div>
       ${danger.why.length ? `<div class="flags">${danger.why.map(w => `<span class="${danger.tone}">${esc(w)}</span>`).join('')}</div>` : ''}` : ''}
@@ -431,11 +444,10 @@ function playerView(r) {
     <div class="pair">${p && (p.person || r.sessions.length) ? habitsHtml(r) : ''}${s ? skillHtml(s) : ''}</div>
     ${p && r.sessions.length ? '<section id="charts" class="card"></section>' : ''}
     <div class="pair">${teamHtml(r)}${nicksHtml(nicks, nick)}</div>
-    ${p && !shared ? more('Заметка и состав', `<form class="stack" data-form="save">
+    ${p && !shared ? more(p.where === 'all' ? 'Общая заметка и состав' : 'Моя заметка и состав', `<form class="stack" data-form="save">
         <label>Состав<input name="grp" value="${esc(p.grp)}" maxlength="40" autocomplete="off"></label>
         <label>Заметка<textarea name="note" maxlength="2000">${esc(p.note)}</textarea></label>
-        <label class="check"><input type="checkbox" name="notify" ${p.notify ? 'checked' : ''}> Сообщать в Telegram, когда подключим бота</label>
-        <div class="links"><button class="main">Сохранить</button><button type="button" class="plain" data-act="remove">Удалить игрока</button></div></form>${p.person ? `<br>${linkHtml(p)}` : ''}`).replace('<details class="card more">', p.note ? '<details class="card more" open>' : '<details class="card more">') : ''}
+        <div><button class="main">Сохранить</button></div></form>${p.person ? `<br>${linkHtml(p)}` : ''}`).replace('<details class="card more">', p.note ? '<details class="card more" open>' : '<details class="card more">') : ''}
     ${s ? more('Вся статистика Rust', statsHtml(s.stats || {})) : ''}
     ${p && r.days.some(d => Object.keys(d.grown).length) ? more('Прогресс', daysHtml(r.days)) : ''}
     ${p && r.sessions.length ? more('Все сеансы', sessionsHtml(r.sessions, open?.id)) : ''}
@@ -463,7 +475,7 @@ const squadForm = (name = '') => `<form class="stack squad" data-form="follow_ma
 function squadsView() {
   document.title = 'Составы · Трекер Rust';
   const squads = [...Map.groupBy(data.players.filter(p => p.grp), p => p.grp)].sort((a, b) => a[0].localeCompare(b[0], 'ru'));
-  shell('squads', band('Составы', { count: squads.length || '' }), `${squads.length ? `<div class="list"><ul class="rows">${squads.map(([name, l]) => {
+  shell('squads', band('Составы', { count: squads.length || '', side: scopes() }), `${squads.length ? `<div class="list"><ul class="rows">${squads.map(([name, l]) => {
       const on = l.filter(p => p.state === 'rust').length;
       return `<li><a class="row hit nopic" href="#/squad/${encodeURIComponent(name)}"><div class="cut"><div class="name cut">${esc(name)}</div><div class="sub cut">${l.length} ${plural(l.length, 'игрок', 'игрока', 'игроков')}</div></div>${stateHtml({ kind: on ? 'rust' : 'off', pill: on ? `В игре ${on} из ${l.length}` : 'Никого в игре' })}</a></li>`;
     }).join('')}</ul></div>` : ''}
@@ -525,7 +537,7 @@ function squadView(r) {
 function eventsView(list) {
   document.title = 'События · Трекер Rust';
   const say = e => ({ join: `зашёл в игру${e.text ? `: ${esc(e.text)}` : ', сервер скрыт'}`, leave: `вышел из игры${e.text ? `: ${esc(e.text)}` : ''}`, move: `теперь на сервере ${esc(e.text)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
-  shell('events', band('События'), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
+  shell('events', band('События', { side: scopes() }), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
 }
 
 // ---------- Серверы ----------
@@ -537,8 +549,8 @@ function serversView(r) {
   const who = new Map(data.players.map(p => [p.id, p])), now = Date.now(), from = nextDay(now, 1 - r.days);
   const servers = [...Map.groupBy(r.list.filter(s => who.has(s.who)), s => s.label)].map(([name, l]) => ({ name, l, ms: sum(l, from, now), on: data.players.filter(p => p.state === 'rust' && p.here?.label === name) })).sort((a, b) => b.on.length - a.on.length || b.ms - a.ms);
   const shown = servers.slice(0, look.all ? 200 : 12), ticks = dateTicks(from, now);
-  shell('servers', band('Серверы', { count: servers.length || '', side: switcher('servers_days', PERIODS.slice(0, 2), r.days) }), `${shown.length ? shown.map(x => `<section class="card"><div class="split first"><h2>${esc(x.name)}</h2>${x.on.length ? pillHtml({ kind: 'rust', pill: `Сейчас: ${x.on.map(p => p.nick).join(', ')}` }) : ''}</div>
-      ${lanes([...Map.groupBy(x.l, s => s.who)].map(([id, l]) => ({ name: `<a href="#/p/${who.get(id).steam_id}">${esc(who.get(id).nick)}</a>`, list: l, ms: sum(l, from, now) })).sort((a, b) => b.ms - a.ms).map(p => ({ ...p, end: hours(p.ms) })), from, now, ticks, ['', ''])}</section>`).join('') : `<div class="note"><p>За ${r.days} дней никто из ваших игроков не был на серверах.</p></div>`}
+  shell('servers', band('Серверы', { count: servers.length || '', side: scopes() + switcher('servers_days', PERIODS.slice(0, 2), r.days) }), `${shown.length ? shown.map(x => `<section class="card"><div class="split first"><h2>${esc(x.name)}</h2>${x.on.length ? pillHtml({ kind: 'rust', pill: `Сейчас: ${x.on.map(p => p.nick).join(', ')}` }) : ''}</div>
+      ${lanes([...Map.groupBy(x.l, s => s.who)].map(([id, l]) => ({ name: `<a href="#/p/${who.get(id).steam_id}">${esc(who.get(id).nick)}</a>`, list: l, ms: sum(l, from, now) })).sort((a, b) => b.ms - a.ms).map(p => ({ ...p, end: hours(p.ms) })), from, now, ticks, ['', ''])}</section>`).join('') : `<div class="note"><p>За ${r.days} дней никто из этого списка не был на серверах.</p></div>`}
     ${servers.length > 12 ? `<button data-act="more_servers">${look.all ? 'Свернуть' : `Показать все: ${servers.length}`}</button>` : ''}`);
   setPlaces(app);
 }
@@ -563,19 +575,27 @@ async function readLog(file) {
 }
 
 // ---------- Настройки ----------
+const KINDS = [['join', 'Зашёл в Rust'], ['leave', 'Вышел'], ['move', 'Сменил сервер'], ['nick', 'Сменил ник'], ['ban', 'Получил бан']];
+function telegramHtml(me) {
+  if (!me.tg) return `<p>Бот SPQR напишет, когда игрок зайдёт, выйдет или сменит сервер.</p>${knock.sent ? codeForm() : `<div>${tgButton('Подключить Telegram')}</div>`}`;
+  return `<label class="check"><input type="checkbox" data-alert="on" ${me.alerts ? 'checked' : ''}> Присылать уведомления</label>
+    <div class="checks" ${me.alerts ? '' : 'hidden'}>${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+    <p class="dim">О ком писать, выбираете сами: кнопка «Уведомлять» на странице игрока.</p><button data-act="test_alert">Проверить</button>`;
+}
 function settingsView() {
   document.title = 'Настройки · Трекер Rust';
   const verdict = !data.hasKey ? '' : !data.addrTotal ? 'Пока никто из ваших игроков не был в Rust, проверить нечего.'
     : data.addrSeen ? `Steam показал сервер в ${data.addrSeen} из ${data.addrTotal} проверок.` : `Steam ни разу не показал сервер за ${data.addrTotal} ${plural(data.addrTotal, 'проверку', 'проверки', 'проверок')}.`;
-  shell('settings', band('Настройки'), `<section class="card"><h2>Ключ Steam</h2>
+  const { me } = data;
+  shell('settings', band('Настройки'), `<section class="card"><h2>Telegram</h2>${telegramHtml(me)}</section>
+    ${me.owner ? `<section class="card"><h2>Ключ Steam</h2>
     <p>С ключом трекер спрашивает у Steam, на каком сервере играет человек, и показывает онлайн серверов, часы в Rust, убийства и смерти. Без ключа видно только, что он в Rust.</p>
     <p class="dim">Ключ бесплатный: <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>. В поле домена впишите любое имя. Сохранённый ключ сайт больше никому не показывает.</p>
     ${verdict ? `<div class="note"><p>Ключ сохранён. ${verdict}</p></div>` : ''}
     <form class="bar" data-form="steam_key"><label class="grow">${data.hasKey ? 'Новый ключ' : 'Ключ'}<input name="key" type="password" autocomplete="off" spellcheck="false" required></label><button class="main">Сохранить ключ</button>${data.hasKey ? '<button type="button" class="plain" data-act="drop_key">Удалить ключ</button>' : ''}</form>
-    </section><section class="card"><h2>Telegram</h2><p>Пока это заглушка: сообщения никуда не отправляются. Все события собираются на странице <a href="#/events">«События»</a>.</p><p class="dim">Отметьте в профилях нужных игроков галочку «Сообщать в Telegram». Когда подключим бота, он начнёт писать о них.</p><button disabled>Подключить бота: скоро</button>
-    </section><section class="card"><h2>Пароль</h2><p>После смены пароля все устройства, кроме этого, выйдут из трекера.</p>
-    <form class="bar" data-form="password"><label class="grow">Новый пароль, не короче 10 символов<input name="password" type="password" minlength="10" autocomplete="new-password" required></label><button>Сменить пароль</button></form>
-    </section><button data-act="logout">Выйти на этом устройстве</button>`);
+    </section><section class="card"><h2>Пароль владельца</h2><p>С ним можно войти без Telegram и менять ключ Steam. После смены выйдут все устройства, где вход был по паролю или через ваш Telegram, кроме этого.</p>
+    <form class="bar" data-form="password"><label class="grow">Новый пароль, не короче 10 символов<input name="password" type="password" minlength="10" autocomplete="new-password" required></label><button>Сменить пароль</button></form></section>` : ''}
+    <div class="links"><span class="dim">Вы вошли как ${esc(me.name)}</span><button data-act="logout">Выйти</button></div>`);
 }
 
 // ---------- Работа страницы ----------
@@ -590,9 +610,15 @@ async function render() {
     catch (e) { if (mine === turn) app.innerHTML = `<div class="login"><h1>Отчёт не открылся</h1><p>${esc(e.message)}</p></div>`; }
     return;
   }
+  if (tab === 'in') { // кнопка «Войти в трекер» в боте
+    history.replaceState(null, '', '#/');
+    try { setToken((await call('tg_open', { open: id })).token); data = null; } catch (e) { toast(e.message); }
+    return void await render();
+  }
   if (tab === 'setup' || !token) return loginView();
   try {
-    if (!data) { app.innerHTML = '<p class="wait dim">Загрузка…</p>'; data = await call('overview'); }
+    if (!data) { app.innerHTML = '<p class="wait dim">Загрузка…</p>'; await load(); }
+    if (!data) return;
     if (tab === 'p') { app.querySelector('main')?.setAttribute('aria-busy', 'true'); const p = await call('profile', { id }); if (mine === turn) playerView(p); }
     else if (tab === 'squad') { const r = await call('squad', { name: decodeURIComponent(id || '') }); if (mine === turn) squadView(r); }
     else if (tab === 'servers') { look.all = false; const r = await call('servers', { days: played?.days || 7 }); if (mine === turn) serversView(r); }
@@ -603,7 +629,7 @@ async function render() {
       const r = await call('search', { q });
       if (mine !== turn) return;
       if (r.open) {
-        if (!data.players.some(p => p.steam_id === r.open)) { await call('follow', { id: r.open }); data = await call('overview'); toast('Собираю данные и записываю историю'); }
+        if (!data.players.some(p => p.steam_id === r.open)) { await call('follow', { id: r.open }); await load(); toast(`Добавляю в ${scope === 'all' ? 'общий' : 'мой'} список и собираю историю`); }
         return void location.replace(`#/p/${r.open}`);
       }
       found = r; searchView(q);
@@ -617,7 +643,7 @@ async function render() {
 }
 async function refresh() {
   if (!token || !data || document.hidden || shared) return;
-  try { data = await call('overview'); } catch { return syncText(); }
+  try { await load(); } catch { return syncText(); }
   const [tab] = route();
   syncText();
   if (tab === '') { if (document.getElementById('list')) listView(); }
@@ -626,42 +652,72 @@ async function refresh() {
 const forms = {
   async setup(f) { setToken((await call('setup', f)).token); data = null; history.replaceState(null, '', '#/'); await render(); },
   async login(f) { setToken((await call('login', f)).token); data = null; await render(); },
+  async code(f) {
+    const r = await call('tg_code', { key: knock.key, code: f.code });
+    if (r.token) { setToken(r.token); data = null; await render(); } else { knock = newKnock(); await load(); await render(); toast('Telegram подключён'); }
+  },
   async find(f) { const next = `#/search/${encodeURIComponent(f.q.trim())}`; if (location.hash === next) await render(); else location.hash = next; },
-  async save(f) { await call('save', { ...f, notify: f.notify === 'on', id: current.player.id }); data = await call('overview'); await render(); toast('Сохранено'); },
+  async save(f) { await call('save', { ...f, id: current.player.id, scope: current.player.where }); await load(); await render(); toast('Сохранено'); },
   async follow_many(f) {
     const r = await call('follow_many', f);
-    data = await call('overview');
+    await load();
     toast([r.added && `Добавлено: ${r.added}`, r.moved && `Уже были в трекере, перенесены в состав: ${r.moved}`, r.bad.length && `Не нашёл в Steam: ${r.bad.join(', ')}`].filter(Boolean).join('. '));
     const next = `#/squad/${encodeURIComponent(f.grp.trim())}`;
     if (!r.added && !r.moved) return;
     if (location.hash === next) await render(); else location.hash = next;
   },
-  async link(f) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: f.person }); data = await call('overview'); await render(); toast('Готово, история загружена'); },
-  async steam_key(f) { await call('steam_key', f); data = await call('overview'); settingsView(); toast('Ключ сохранён'); },
+  async link(f) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: f.person }); await load(); await render(); toast('Готово, история загружена'); },
+  async steam_key(f) { await call('steam_key', f); await load(); settingsView(); toast('Ключ сохранён'); },
   async password(f) { setToken((await call('password', f)).token); settingsView(); toast('Пароль изменён'); },
 };
 const acts = {
-  async poll() { await call('poll'); data = await call('overview'); await render(); },
+  async poll() { await call('poll'); await load(); await render(); },
   async copy() { await navigator.clipboard.writeText(location.href); toast('Ссылка скопирована'); },
-  async follow() { await call('follow', { id: current.steam.id }); data = await call('overview'); await render(); toast('История записывается'); },
-  async remove() { if (!confirm(`Удалить всю записанную историю игрока ${current.player.nick}? Вернуть её не получится.`)) return; await call('remove', { id: current.player.id }); data = await call('overview'); await render(); },
+  async join(b) {
+    const list = b.dataset.list, all = list === 'all', p = current.player, on = all ? p?.common : p?.mine;
+    if (on && !confirm(all ? `Убрать ${p.nick} из общего списка? Он пропадёт у всех, вместе с общей заметкой.` : `Убрать ${p.nick} из вашего списка вместе с заметкой?`)) return;
+    await (on ? call('unfollow', { id: p.id, scope: list }) : call('follow', { id: p?.steam_id || current.steam.id, grp: p?.grp || '', scope: list }));
+    await load(); await render();
+    toast(on ? p.mine && p.common ? 'Убран' : 'Убран. История хранится ещё 7 дней' : all ? 'Добавлен в общий список' : 'Добавлен в ваш список');
+  },
+  async alert(b) {
+    if (!data.me.tg) { location.hash = '#/settings'; return toast('Сначала подключите Telegram'); }
+    const on = !current.player.alert;
+    await call('alert', { id: current.player.id, on });
+    current.player.alert = on; b.setAttribute('aria-pressed', on);
+    toast(!on ? 'Больше не сообщаю' : data.me.alerts ? 'Напишу вам в Telegram' : 'Отмечен, но уведомления выключены в настройках');
+    await load();
+  },
+  async share_list() {
+    if (!confirm(`Добавить всех игроков из вашего списка (${data.mine}) в общий? Его видят и меняют все граждане SPQR. Ваши заметки останутся только у вас.`)) return;
+    const r = await call('share_list'); await load(); await render();
+    toast(r.added ? `Добавлено в общий список: ${r.added}` : 'Все ваши игроки уже в общем списке');
+  },
+  async test_alert() { await call('test_alert'); toast('Отправил, проверьте Telegram'); },
+  async scope(b) { scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
+  async knock() {
+    if (knock.sent) return;
+    await call('tg_begin', { start: knock.start, key: knock.key }); knock.sent = true;
+    if (token) settingsView(); else loginView();
+  },
+  knock_again() { knock = newKnock(); if (token) settingsView(); else loginView(); },
   async share() {
     const r = await call('share', { id: current.player?.steam_id || current.steam.id });
     await navigator.clipboard.writeText(`${location.origin}${location.pathname}#/r/${r.token}`);
     toast('Ссылка на отчёт скопирована. Откроется без пароля и проработает 3 дня');
   },
-  async unlink() { if (!confirm('Отвязать историю серверов от этого профиля Steam?')) return; await call('unlink', { id: current.player.id }); data = await call('overview'); await render(); toast('Отвязано'); },
+  async unlink() { if (!confirm('Отвязать историю серверов от этого профиля Steam?')) return; await call('unlink', { id: current.player.id }); await load(); await render(); toast('Отвязано'); },
   more() { const m = document.getElementById('more'); m.hidden = !m.hidden; },
-  async leave_squad(b) { await call('leave_squad', { id: b.dataset.id }); data = await call('overview'); if (squad.members.length > 1) await render(); else location.hash = '#/squads'; },
+  async leave_squad(b) { await call('leave_squad', { id: b.dataset.id }); await load(); if (squad.members.length > 1) await render(); else location.hash = '#/squads'; },
   period(b) { look.days = Number(b.dataset.v); look.all = false; chartsView(); },
   lane(b) { look.only = look.only === b.dataset.key ? null : b.dataset.key; chartsView(); },
   all_servers() { look.all = !look.all; chartsView(); },
   more_servers() { look.all = !look.all; played.sessions && serversView(played); },
   async servers_days(b) { serversView(await call('servers', { days: Number(b.dataset.v) })); },
   async guess_again() { document.getElementById('guesses').innerHTML = '<p class="dim">Ищу похожих…</p>'; await loadGuesses(true); },
-  async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); data = await call('overview'); await render(); toast('Готово, история загружена'); },
-  async add_killer(b) { await call('follow', { id: b.dataset.id, grp: 'Убийцы' }); data = await call('overview'); killsView(); toast('Добавлен в группу «Убийцы»'); },
-  async drop_key() { await call('steam_key', { key: '' }); data = await call('overview'); settingsView(); },
+  async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); await load(); await render(); toast('Готово, история загружена'); },
+  async add_killer(b) { await call('follow', { id: b.dataset.id, grp: 'Убийцы' }); await load(); killsView(); toast('Добавлен в группу «Убийцы»'); },
+  async drop_key() { await call('steam_key', { key: '' }); await load(); settingsView(); },
   async logout() { await call('logout').catch(() => {}); setToken(''); data = null; await render(); },
   async retry() { await render(); },
 };
@@ -687,7 +743,13 @@ document.addEventListener('pointerdown', showTip);
 addEventListener('scroll', () => { tip.hidden = true; }, { passive: true });
 let wide = innerWidth;
 addEventListener('resize', () => { if (Math.abs(innerWidth - wide) > 40) { wide = innerWidth; chartsView(); } });
-document.addEventListener('change', e => { if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
+async function saveAlerts(box) {
+  const all = [...document.querySelectorAll('[data-alert]')], on = k => all.find(x => x.dataset.alert === k).checked;
+  try { await call('alerts', { on: on('on'), kinds: KINDS.map(k => k[0]).filter(on) }); await load(); document.querySelector('.checks').hidden = !data.me.alerts; } catch (e) { box.checked = !box.checked; toast(e.message); }
+}
+// Вошли в соседней вкладке кнопкой из бота: эта тоже открывается
+addEventListener('storage', e => { if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); } });
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 60_000);

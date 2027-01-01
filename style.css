@@ -35,8 +35,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 18px; background: var(--raised); border: 1px solid var(--edge); border-radius: 4px; color: var(--text); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .16s, color .16s, border-color .16s; }
 button:hover:not(:disabled), .button:hover { background: #343945; color: var(--text); }
 button:disabled { opacity: .5; cursor: default; }
-button.main { background: var(--gold); border-color: var(--gold); color: #1b1508; font-weight: 600; }
-button.main:hover:not(:disabled) { background: var(--gold-hi); border-color: var(--gold-hi); color: #1b1508; }
+button.main, .button.main { background: var(--gold); border-color: var(--gold); color: #1b1508; font-weight: 600; }
+button.main:hover:not(:disabled), .button.main:hover { background: var(--gold-hi); border-color: var(--gold-hi); color: #1b1508; }
 button.plain, .button.plain { background: none; border-color: transparent; color: var(--dim); }
 button.plain:hover:not(:disabled), .button.plain:hover { background: var(--raised); color: var(--text); }
 button.small { min-height: 36px; padding: 0 12px; font-size: 14px; }
@@ -45,6 +45,8 @@ button.small { min-height: 36px; padding: 0 12px; font-size: 14px; }
 .act { gap: 11px; min-height: 38px; padding: 0 14px 0 0; border: 0; overflow: hidden; font-size: 15px; display: inline-flex; align-items: center; background: var(--raised); border-radius: 4px; color: var(--text); font-weight: 500; transition: background-color .16s; }
 .act > i { flex: none; display: grid; place-items: center; align-self: stretch; width: 36px; background: #3a3222; color: var(--gold); transition: background-color .16s, color .16s; }
 .act:hover { background: #343945; color: var(--text); }
+.act[aria-pressed="true"] { background: #3a3222; color: var(--gold-hi); }
+.act[aria-pressed="true"] > i { background: var(--gold); color: #1b1508; }
 .act:hover > i { background: var(--gold); color: #1b1508; }
 input, select, textarea { width: 100%; min-height: 44px; padding: 9px 13px; background: var(--field); border: 1px solid var(--edge); border-radius: 4px; }
 input:hover, select:hover, textarea:hover { border-color: #5f6675; }
@@ -58,6 +60,13 @@ form.stack { display: grid; gap: 16px; }
 .bar.find { flex: 1 1 320px; max-width: 560px; flex-wrap: nowrap; }
 .check { display: flex; align-items: center; gap: 10px; font-weight: 400; }
 .check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--gold); }
+.checks { display: flex; flex-wrap: wrap; gap: 12px 26px; margin: 14px 0; }
+.checks[hidden] { display: none; }
+form[data-form="code"] { max-width: 400px; }
+.code { font-size: 26px; letter-spacing: .25em; text-align: center; }
+.name .icon { color: var(--gold); margin-left: 7px; vertical-align: -2px; }
+.login .stack { text-align: left; }
+.login details > form { margin-top: 14px; }
 .links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .switch { display: inline-flex; background: var(--field); border: 1px solid var(--edge); border-radius: 4px; padding: 3px; }
 .switch button { min-height: 36px; padding: 0 16px; background: none; border: 0; border-radius: 3px; color: var(--dim); }
