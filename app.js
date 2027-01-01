@@ -744,7 +744,7 @@ const acts = {
     const on = !current.player.alert;
     await call('alert', { id: current.player.id, on });
     current.player.alert = on; b.setAttribute('aria-pressed', on);
-    toast(!on ? 'Больше не сообщаю' : heard(data.me) ? 'Напишу вам в личку' : 'Отмечен, но отправка выключена: включите её под колокольчиком');
+    toast(!on ? offNote(current.player.id) : heard(data.me) ? 'Напишу вам в личку' : 'Отмечен, но отправка выключена: включите её под колокольчиком');
     await load();
   },
   async share_list() {
@@ -776,7 +776,7 @@ const acts = {
     const on = !squad.watched;
     await call('watch_team', { name: squad.name, on });
     squad.watched = on; b.setAttribute('aria-pressed', on); await load();
-    toast(!on ? 'Больше не слежу за командой' : heard(data.me) ? 'Буду писать о каждом из команды и сколько их на сервере' : 'Слежу, но отправка выключена: включите её под колокольчиком');
+    toast(!on ? TEAM_OFF : heard(data.me) ? 'Буду писать о каждом из команды и сколько их на сервере' : 'Слежу, но отправка выключена: включите её под колокольчиком');
   },
   async drop_team() { if (!confirm(`Распустить команду «${squad.name}»? Игроки останутся в списке.`)) return; await call('rename_team', { name: squad.name, to: '' }); await load(); location.hash = '#/squads'; },
   async leave_squad(b) { await call('leave_squad', { id: b.dataset.id }); await load(); if (squad.members.length > 1) await render(); else location.hash = '#/squads'; },
@@ -825,8 +825,11 @@ addEventListener('storage', async e => {
   if (e.key === SPQR_KEY && !e.newValue && token) { setToken(''); data = null; return void render(); }
   if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); }
 });
+const TEAM_OFF = 'Больше не слежу. Через минуту бот удалит сообщения о команде';
+// Игрок может остаться под слежением вместе с командой: тогда сообщения о нём не удаляются
+const offNote = id => data.players.some(p => String(p.id) === String(id) && p.grp && data.watched.includes(p.grp)) ? 'Отметка снята, но вы следите за его командой' : 'Больше не сообщаю. Через минуту бот удалит сообщения о нём';
 async function saveBell(box) {
-  try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (box.checked && !heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
+  try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
 document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });

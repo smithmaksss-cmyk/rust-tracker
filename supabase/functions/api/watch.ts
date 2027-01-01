@@ -2,7 +2,7 @@
 import { Bad, saveSetting, setting, sql, str } from "./core.ts";
 import { type Happened, note, once, tell } from "./events.ts";
 import { findFull, forget, lastSeen, linkPlayers, liveCheck, type Site } from "./live.ts";
-import { notify, sweep } from "./letters.ts";
+import { notify, quiet, sweep } from "./letters.ts";
 import { checkRoles } from "./people.ts";
 import { banCounts, each, pick, presenceOf, RUST, serversAt, type Steam, steamInfo } from "./steam.ts";
 
@@ -53,7 +53,10 @@ export async function poll(manual: boolean) {
   const problems = new Set<string>();
   const wait = 8, rest = manual ? 20 : 110;
   const slow = await turn("chores_started", rest);
-  if (await turn("poll_started", wait)) await pulse(problems, slow);
+  if (await turn("poll_started", wait)) {
+    await pulse(problems, slow);
+    await quiet().catch((e) => console.error("quiet", (e as Error).message));
+  }
   if (slow) await chores(problems);
 }
 

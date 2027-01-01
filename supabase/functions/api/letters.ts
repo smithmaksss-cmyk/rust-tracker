@@ -20,12 +20,13 @@ const asMd = (m: Parts) => [...m.events.map((e) => `${MARK[e.k]} [${md(e.n)}](<$
 const render = (via: string, m: Parts) => (via === "discord" ? asMd(m) : asHtml(m));
 
 const inTeam = sql`l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end`;
+// Кто о ком получает сообщения: отмеченные игроки и все из команд, за которыми человек следит
+const subs = sql`(select a.user_id, a.player_id from tracker.alerts a where exists (select 1 from tracker.lists l where l.player_id = a.player_id and (l.user_id = a.user_id or l.user_id is null))
+      union select w.user_id, l.player_id from tracker.team_watch w join tracker.lists l on ${inTeam})`;
 // Каждому одно сообщение за проверку, даже если событий несколько
 export async function notify(list: Happened[]) {
   if (!list.length) return;
-  const who = await sql`select s.player_id, u.id, u.tg_id, u.discord_id, u.alerts, u.discord, u.kinds, p.steam_id from (
-      select a.user_id, a.player_id from tracker.alerts a where exists (select 1 from tracker.lists l where l.player_id = a.player_id and (l.user_id = a.user_id or l.user_id is null))
-      union select w.user_id, l.player_id from tracker.team_watch w join tracker.lists l on ${inTeam}) s
+  const who = await sql`select s.player_id, u.id, u.tg_id, u.discord_id, u.alerts, u.discord, u.kinds, p.steam_id from ${subs} s
     join tracker.users u on u.id = s.user_id join tracker.players p on p.id = s.player_id
     where s.player_id in ${sql([...new Set(list.map((e) => e.playerId))])} and (u.tg_id is not null and u.alerts or u.discord_id is not null and u.discord) and u.off_since is null`;
   if (!who.length) return;
@@ -71,19 +72,32 @@ async function deliver(list: Letter[]) {
 export async function eraseAbout(playerId: string) {
   const rows = await sql`select s.id, s.parts from tracker.sent s where s.players @> ${[playerId]}::bigint[]
     and not exists (select 1 from tracker.lists l where l.player_id = ${playerId} and (l.user_id = s.user_id or l.user_id is null))`;
-  for (const r of rows) {
-    const m = r.parts as Parts, events = m.events.filter((e) => e.p !== String(playerId));
-    const teams = m.teams.map((t) => (t.ids.includes(String(playerId)) ? { ...t, names: "", ids: [] } : t));
-    const players = [...new Set([...events.map((e) => e.p), ...teams.flatMap((t) => t.ids)])].filter(Boolean);
-    await sql`update tracker.sent set parts = ${sql.json({ events, teams })}, players = ${players}::bigint[], todo = case when ${events.length} > 0 and todo is distinct from 'delete' then 'edit' else 'delete' end, tries = 0 where id = ${r.id}`;
-  }
+  await cutOut(rows, playerId);
   if (rows.length) await sweep().catch((e) => console.error("sweep", (e as Error).message));
 }
+// Уведомления об игроке отключили: минуту ждём, вдруг случайно, потом убираем сообщения о нём из чата этого человека
+export async function quiet() {
+  await sql`insert into tracker.heard (user_id, player_id) select user_id, player_id from ${subs} s on conflict (user_id, player_id) do update set off_at = null where heard.off_at is not null`;
+  await sql`update tracker.heard h set off_at = now() where off_at is null and not exists (select 1 from ${subs} s where s.user_id = h.user_id and s.player_id = h.player_id)`;
+  for (const h of await sql`select user_id, player_id from tracker.heard where off_at <= now() - interval '1 minute' limit 100`) {
+    await cutOut(await sql`select id, parts from tracker.sent where user_id = ${h.user_id} and players @> ${[h.player_id]}::bigint[]`, h.player_id);
+    await sql`delete from tracker.heard where user_id = ${h.user_id} and player_id = ${h.player_id} and off_at is not null`;
+  }
+  await sweep(true);
+}
+async function cutOut(rows: Iterable<unknown>, playerId: string) {
+  for (const { id, parts: m } of rows as Iterable<{ id: string; parts: Parts }>) {
+    const events = m.events.filter((e) => e.p !== String(playerId));
+    const teams = m.teams.map((t) => (t.ids.includes(String(playerId)) ? { ...t, names: "", ids: [] } : t));
+    const players = [...new Set([...events.map((e) => e.p), ...teams.flatMap((t) => t.ids)])].filter(Boolean);
+    await sql`update tracker.sent set parts = ${sql.json({ events, teams })}, players = ${players}::bigint[], todo = case when ${events.length} > 0 and todo is distinct from 'delete' then 'edit' else 'delete' end, tries = 0 where id = ${id}`;
+  }
+}
 // Telegram не даёт удалять сообщения старше 48 часов, поэтому через 46 удаляем любое: два часа в запасе, если бот не отвечает.
-// Не успели или бот не ответил: продолжит ближайшая проверка
-export async function sweep() {
+// Новое удаляем сразу (fresh), а что не вышло — повторяем раз в 2 минуты
+export async function sweep(fresh = false) {
   await sql`update tracker.sent set todo = 'delete', tries = 0 where via = 'telegram' and at < now() - interval '46 hours' and todo is distinct from 'delete'`;
-  const rows = await sql`update tracker.sent set tries = tries + 1 where id in (select id from tracker.sent where todo is not null and (tries < 6 or via = 'telegram' and at between now() - interval '48 hours' and now() - interval '46 hours') order by tries, id limit 60) returning id, via, chat, msg, at, todo, parts`;
+  const rows = await sql`update tracker.sent set tries = tries + 1 where id in (select id from tracker.sent where todo is not null and ${fresh ? sql`tries = 0` : sql`(tries < 30 or via = 'telegram' and at between now() - interval '48 hours' and now() - interval '46 hours')`} order by tries, id limit 60) returning id, via, chat, msg, at, todo, parts`;
   if (!rows.length) return;
   const r: { done?: boolean[] } = await bot({ action: "erase", list: rows.map((x) => ({ via: x.via, to: x.chat, id: x.msg, ...(x.todo === "edit" ? { text: render(x.via, x.parts) } : {}) })) });
   const ok = (todo: string) => rows.filter((x, i) => r.done?.[i] && x.todo === todo).map((x) => x.id);
