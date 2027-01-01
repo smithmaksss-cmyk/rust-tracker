@@ -5,7 +5,7 @@ const STEAM_API = "https://api.steampowered.com";
 const COMMUNITY = "https://steamcommunity.com";
 export const RUST = "252490";
 
-export type Steam = { id: string; nick: string; avatar: string; isPublic: boolean; online: boolean; game: string; addr: string };
+export type Steam = { id: string; nick: string; avatar: string; isPublic: boolean; online: boolean; game: string; title: string; addr: string };
 
 export async function load(url: string) {
   let r: Response;
@@ -31,7 +31,7 @@ function fromXml(xml: string): Steam | null {
   const state = tag(xml, "onlineState");
   return {
     id, nick: tag(xml, "steamID"), avatar: picture(tag(xml, "avatarMedium")), isPublic: tag(xml, "privacyState") === "public",
-    online: state !== "offline", game: state === "in-game" ? /\/app\/(\d+)/.exec(xml.slice(xml.indexOf("<inGameInfo>")))?.[1] ?? "other" : "", addr: addrOf(tag(xml, "inGameServerIP")),
+    online: state !== "offline", game: state === "in-game" ? /\/app\/(\d+)/.exec(xml.slice(xml.indexOf("<inGameInfo>")))?.[1] ?? "other" : "", title: state === "in-game" ? tag(xml, "gameName") : "", addr: addrOf(tag(xml, "inGameServerIP")),
   };
 }
 export async function each<T>(list: T[], workers: number, fn: (x: T) => Promise<void>) {
@@ -44,7 +44,7 @@ export async function steamInfo(ids: string[], key: string | undefined, problems
     for (let i = 0; i < ids.length; i += 100) {
       const data = JSON.parse(await load(apiUrl("ISteamUser/GetPlayerSummaries/v2", key, { steamids: ids.slice(i, i + 100).join(",") })));
       for (const p of data.response?.players ?? []) {
-        out.set(p.steamid, { id: p.steamid, nick: String(p.personaname ?? ""), avatar: picture(p.avatarmedium), isPublic: p.communityvisibilitystate === 3, online: p.personastate > 0, game: p.gameid ? String(p.gameid) : "", addr: addrOf(p.gameserverip) });
+        out.set(p.steamid, { id: p.steamid, nick: String(p.personaname ?? ""), avatar: picture(p.avatarmedium), isPublic: p.communityvisibilitystate === 3, online: p.personastate > 0, game: p.gameid ? String(p.gameid) : "", title: str(p.gameextrainfo, 80), addr: addrOf(p.gameserverip) });
       }
     }
     return out;
@@ -168,9 +168,9 @@ export async function fullProfile(id: string, key?: string) {
   const hours = (s: string) => (s ? Number(s.replace(/,/g, "")) : null);
   const ban = bans?.players?.[0];
   const got = (achievements?.playerstats?.achievements ?? []).filter((a: { achieved: number; unlocktime: number }) => a.achieved && a.unlocktime > 0).map((a: { unlocktime: number }) => a.unlocktime);
-  const { id: steamId, nick, avatar, isPublic, online, game } = { ...st, ...(live ?? {}) };
+  const { id: steamId, nick, avatar, isPublic, online, game, title } = { ...st, ...(live ?? {}) };
   return {
-    id: steamId, nick, avatar: picture(tag(xml, "avatarFull")) || avatar, isPublic, online, game, addr: live?.addr || st.addr, presence, nicks,
+    id: steamId, nick, avatar: picture(tag(xml, "avatarFull")) || avatar, isPublic, online, game, title, addr: live?.addr || st.addr, presence, nicks,
     since: tag(xml, "memberSince").slice(0, 40), level: level?.response?.player_level ?? null,
     achievements: got.length, firstRust: got.length ? new Date(Math.min(...got) * 1000).toISOString() : null,
     hours: mins ? mins.all / 60 : hours(tag(shown, "hoursOnRecord")), hours2w: mins ? mins.recent / 60 : hours(tag(shown, "hoursPlayed")),

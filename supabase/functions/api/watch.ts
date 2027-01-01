@@ -1,15 +1,16 @@
 // Слежение: каждые 15 секунд решаем, на каком сервере игрок, и сразу сообщаем о входе и выходе.
 import { Bad, saveSetting, setting, sql, str } from "./core.ts";
-import { type Happened, note, tell } from "./events.ts";
+import { type Happened, note, once, tell } from "./events.ts";
 import { findFull, forget, lastSeen, linkPlayers, liveCheck, type Site } from "./live.ts";
-import { checkRoles, notify } from "./people.ts";
+import { notify, sweep } from "./letters.ts";
+import { checkRoles } from "./people.ts";
 import { banCounts, each, pick, presenceOf, RUST, serversAt, type Steam, steamInfo } from "./steam.ts";
 
 const SEC = 1000, MIN = 60 * SEC;
 const GAP_MS = 7 * MIN; // если сам трекер молчал дольше, продолжать старый сеанс нельзя
 
 // ---------- Где игрок ----------
-// Что говорит Steam: адрес сервера; "menu" — в Rust, но не на сервере; "?" — в Rust, сервер не виден; "" — не в Rust; null — не знаем
+// Что говорит Steam: адрес сервера; "menu" — в Rust, но не на сервере; "queue" — в очереди на сервер; "?" — в Rust, сервер не виден; "" — не в Rust; null — не знаем
 export type Says = string | null;
 // place: где игрок по нашему решению ("" — не на сервере, "rust" — на скрытом сервере), at: с какого времени (0 — перемен ещё не было).
 // s и sAt: что говорил Steam и с какого времени, seen: показывал ли Steam сервер с запуска игры, wait: адрес пропал, ждём ещё одну проверку
@@ -40,8 +41,8 @@ export function decide(prev: Mark | null, s: Says, bm: Site | null, now: number)
   return m;
 }
 
-const MENU = /^(main menu|connecting|waiting|loading|in queue)/i;
-const says = (st: Steam, presence: string): Says => st.game === RUST ? st.addr || (MENU.test(presence) ? "menu" : "?") : st.game || st.online ? "" : null;
+const MENU = /^(main menu|connecting|waiting|loading)/i, QUEUE = /queue/i;
+const says = (st: Steam, presence: string): Says => st.game === RUST ? st.addr || (QUEUE.test(presence) ? "queue" : MENU.test(presence) ? "menu" : "?") : st.game || st.online ? "" : null;
 export const stateOf = (st: Pick<Steam, "game" | "online" | "isPublic">) => (st.game === RUST ? "rust" : st.game ? "other" : st.online ? "online" : st.isPublic ? "offline" : "hidden");
 
 // ---------- Быстрая проверка ----------
@@ -58,7 +59,7 @@ export async function poll(manual: boolean) {
 
 async function pulse(problems: Set<string>, slow: boolean) {
   const key = await setting("steam_key"), now = new Date(), t = now.getTime();
-  const players = await sql`select id, steam_id, nick, avatar, is_public, state, presence, session_id, told, person, mark from tracker.players where idle_since is null`;
+  const players = await sql`select id, steam_id, nick, avatar, is_public, state, presence, session_id, told, person, mark, title, title_since, title_min from tracker.players where idle_since is null`;
   if (!players.length) return void await saveSetting("last_poll", now.toISOString());
   let steam = new Map<string, Steam>();
   // Список серверов отвечает медленнее: ждём его не дольше 4 секунд, остальное увидит следующая проверка
@@ -77,20 +78,24 @@ async function pulse(problems: Set<string>, slow: boolean) {
     if (st.game === RUST) {
       inRust++; if (st.addr) withAddr++;
       // Строку статуса спрашиваем, когда она решает, на сервере ли он, иначе изредка
-      const fresh = t - pAt < (st.addr ? 2 * MIN : 45 * SEC) && !(!st.addr && (prev?.wait || (prev?.s !== "?" && prev?.s !== "menu")));
+      const fresh = t - pAt < (st.addr ? 2 * MIN : 25 * SEC) && !(!st.addr && (prev?.wait || !prev?.s || isAddr(prev.s)));
       presence = fresh ? p.presence : await presenceOf(p.steam_id);
       if (!fresh) pAt = t;
     }
     const s = says(st, presence), bm = p.person ? sites.get(String(p.person)) ?? null : null;
     const m = { ...decide(prev, s, bm, t), pAt };
-    const state = m.place || s === "?" ? "rust" : s === "menu" ? "menu" : stateOf(st);
+    const state = m.place || s === "?" ? "rust" : s === "menu" || s === "queue" ? "menu" : stateOf(st);
+    // Другая игра: начало знаем точно, только если застали сам запуск
+    const title = st.game && st.game !== RUST ? st.title || "Другая игра" : "", other = title !== p.title;
     let session = p.session_id as string | null;
     if (m.place !== (prev?.place ?? "") || (m.place && !session)) session = await keepSession(p.id, m.place, session, m.at, key, now);
     if (session) open.push(session);
     if (!prev || prev.s !== s || prev.place !== m.place) await sql`insert into tracker.pulse values (${p.id}, ${now}, ${s}, ${presence}, ${bm ? sql.json(bm) : null}, ${m.place})`;
-    if (!prev || Object.entries(m).some(([k, v]) => prev[k as keyof Mark] !== v) || state !== p.state || presence !== p.presence || session !== p.session_id || nick !== p.nick || (st.avatar && st.avatar !== p.avatar) || st.isPublic !== p.is_public)
-      await sql`update tracker.players set nick = ${nick}, avatar = ${st.avatar || p.avatar}, is_public = ${st.isPublic}, state = ${state}, presence = ${presence}, session_id = ${session}, mark = ${sql.json(m)}, checked = ${now} where id = ${p.id}`;
+    if (!prev || Object.entries(m).some(([k, v]) => prev[k as keyof Mark] !== v) || state !== p.state || other || presence !== p.presence || session !== p.session_id || nick !== p.nick || (st.avatar && st.avatar !== p.avatar) || st.isPublic !== p.is_public)
+      await sql`update tracker.players set nick = ${nick}, avatar = ${st.avatar || p.avatar}, is_public = ${st.isPublic}, state = ${state}, presence = ${presence}, title = ${title}, title_since = ${!title ? null : other ? now : p.title_since}, title_min = ${!!title && (other ? p.title === null : p.title_min)}, session_id = ${session}, mark = ${sql.json(m)}, checked = ${now} where id = ${p.id}`;
     if (slow || nick !== p.nick) await sql`insert into tracker.nicks (player_id, nick, first, last) values (${p.id}, ${nick}, ${now}, ${now}) on conflict (player_id, nick) do update set last = excluded.last`;
+    if (prev && !prev.place && !prev.s && s) happened.push(...await once(p.id, nick, "launch", now));
+    if (prev && prev.s !== "queue" && s === "queue") happened.push(...await once(p.id, nick, "queue", now));
     happened.push(...await tell({ id: p.id, nick: p.nick, told: p.told }, nick, m.place, () => placeName(m.place, key), new Date(Math.min(m.at || t, t))));
   });
   if (happened.length) { try { await notify(happened); } catch (e) { console.error((e as Error).message); problems.add("Бот Telegram не отвечает, уведомления не ушли"); } }
@@ -131,11 +136,13 @@ async function chores(problems: Set<string>) {
   }
   await linkPlayers(problems, now);
   await checkRoles(now).catch((e) => console.error("roles", (e as Error).message));
+  await sweep().catch((e) => console.error("sweep", (e as Error).message));
   await saveSetting("problems", JSON.stringify([...problems]));
   await sql`delete from tracker.tokens where used < now() - interval '30 days'`;
   await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;
   await sql`delete from tracker.profiles where at < now() - interval '7 days'`;
   await sql`delete from tracker.events where at < now() - interval '60 days'`;
+  await sql`delete from tracker.sent where at < now() - interval '60 days'`;
   await sql`delete from tracker.pulse where at < now() - interval '3 days'`;
   await sql`delete from tracker.shares where expires < now()`;
   for (const p of await sql`delete from tracker.players where idle_since < now() - interval '7 days' returning person`) await forget(p.person);

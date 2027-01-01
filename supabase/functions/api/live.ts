@@ -77,7 +77,7 @@ export const forget = async (person: string | null) => {
 export async function liveCheck(problems: Set<string>, now: Date, only?: string) {
   if (!hasLive()) return;
   const due = await sql`select p.id, p.person, coalesce((i.data->>'full')::boolean, false) as full, a.yes from tracker.players p left join tracker.person_info i on i.id = p.person
-    cross join lateral (select exists (select 1 from tracker.alerts where player_id = p.id) as yes) a
+    cross join lateral (select exists (select 1 from tracker.alerts where player_id = p.id) or exists (select 1 from tracker.team_watch w join tracker.lists l on l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end where l.player_id = p.id) as yes) a
     where p.person is not null and p.idle_since is null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${now}::timestamptz - case when a.yes then interval '25 seconds' else interval '100 seconds' end) order by a.yes desc, p.visits_at nulls first limit 60`;
   await each([...due], 6, async (p) => {
     try {

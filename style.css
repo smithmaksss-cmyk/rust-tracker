@@ -94,6 +94,48 @@ form.stack { display: grid; gap: 16px; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
 .sent { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
 .sent li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; overflow-wrap: anywhere; }
+.teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 12px; margin-bottom: 28px; }
+.teams:empty { display: none; }
+.card.team { display: block; margin: 0; padding: 20px 22px; color: var(--text); border-left: 4px solid var(--edge); transition: background-color .16s; }
+.card.team:hover { background: var(--raised); }
+.card.team.up { border-left-color: var(--rust); }
+.team-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.team-top h2 { margin: 0; }
+.team-top .icon { color: var(--gold); flex: none; }
+.score { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 14px; color: var(--dim); }
+.score b { font: 800 46px/1 var(--display); color: var(--dim); }
+.up .score b { color: var(--rust); }
+.faces { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.faces span { display: block; border-radius: 6px; }
+.faces .face { width: 38px; height: 38px; border-radius: 4px; display: block; }
+.faces .on { box-shadow: 0 0 0 3px var(--rust); }
+.faces .near { box-shadow: 0 0 0 3px var(--gold); }
+.faces .off .face, .mate.off .face { filter: grayscale(1); opacity: .4; }
+.roster-head { display: flex; align-items: center; gap: 10px; margin: 22px 0 10px; color: var(--dim); }
+#roster > .roster-head:first-child { margin-top: 0; }
+.roster-head b { font: inherit; opacity: .75; }
+.pickchip { max-width: 300px; }
+.was { opacity: .6; font-size: 14px; font-weight: 400; }
+.roster-head.on { color: var(--rust); }
+.roster-head.near { color: var(--gold); }
+.roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 10px; }
+.mate { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; padding: 12px 14px; min-height: 84px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--dim); font-size: 14px; line-height: 1.35; }
+.mate > span, .mate > span > * { display: block; }
+.mate .face { width: 56px; height: 56px; }
+.mate b { font-size: 17px; font-weight: 600; color: var(--text); }
+.mate:hover { background: var(--raised); color: var(--dim); }
+.mate.on { background: #1d2b1c; border-color: var(--rust); color: #c9e9be; }
+.mate.on:hover { background: #243523; color: #c9e9be; }
+.mate.near { border-color: #8a6a22; color: var(--gold); }
+.mate.off b { color: var(--dim); }
+.raid { margin-top: 28px; }
+.label { font-weight: 500; margin-bottom: 8px; }
+.pickchip { cursor: pointer; }
+.pickchip input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.pickchip:has(input:checked) { background: var(--gold); color: #1b1508; }
+.pickchip:has(input:focus-visible) { outline: 2px solid var(--gold-hi); outline-offset: 2px; }
+.team-face { display: grid; place-items: center; color: var(--gold); }
+.rows + .rows, .list + .list { margin-top: 10px; }
 .dock-wrap { display: none; }
 
 /* Полоса со щитами */

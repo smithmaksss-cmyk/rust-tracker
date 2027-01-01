@@ -2,8 +2,10 @@
 import { type Args, Bad, num, random, same, saveSetting, setting, sha, sql, str } from "./core.ts";
 import { record } from "./deep.ts";
 import { findPerson, forget, guessesFor, hasLive, link, liveCheck, personFrom } from "./live.ts";
+import { KINDS } from "./events.ts";
+import { eraseAbout, renameTeam, setAlerts, testEvents, watched, watchTeam } from "./letters.ts";
 import { labels, poll, stateOf } from "./watch.ts";
-import { botStop, bySite, fromBot, inList, KINDS, limits, listOf, seenBy, setAlerts, testEvents, tidy, type User } from "./people.ts";
+import { botStop, bySite, fromBot, inList, limits, listOf, seenBy, tidy, type User } from "./people.ts";
 import { aliases, checkKey, each, fullProfile, resolveSteam, searchSteam, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
@@ -58,7 +60,7 @@ async function profileOf(id: string, u: User | null) {
     steam = { ...steam, state: stateOf(steam), label: label(steam.addr),
       friends: steam.friends.map((f: { addr: string }) => ({ ...f, label: label(f.addr), near: !!steam.addr && f.addr === steam.addr })).sort((a: { near: boolean; addr: string }, b: { near: boolean; addr: string }) => Number(b.near) - Number(a.near) || Number(!!b.addr) - Number(!!a.addr)).slice(0, 40) };
   }
-  const [p] = await sql`select id, steam_id, nick, avatar, is_public, state, presence, session_id, created, checked, person, person_how, ${since} as since, ${hereSql} as here
+  const [p] = await sql`select id, steam_id, nick, avatar, is_public, state, presence, title, title_since, title_min, session_id, created, checked, person, person_how, ${since} as since, ${hereSql} as here
     ${u ? sql`, (select json_build_object('grp', grp, 'note', note) from tracker.lists where player_id = p.id and user_id = ${u.id}) as mine, (select json_build_object('grp', grp, 'note', note) from tracker.lists where player_id = p.id and user_id is null) as common,
       exists (select 1 from tracker.alerts where player_id = p.id and user_id = ${u.id}) as alert` : sql``}
     from tracker.players p where steam_id = ${id} and idle_since is null ${u ? sql`and ${seenBy(u)}` : sql``}`;
@@ -113,14 +115,14 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
   async overview(a, u) {
     const list = inList(listOf(u, a));
     const [players, recent, s, [n]] = await Promise.all([
-      sql`select p.id, p.steam_id, p.nick, l.grp, exists (select 1 from tracker.alerts where player_id = p.id and user_id = ${u.id}) as alert, p.avatar, p.is_public, p.state, p.presence, p.checked, p.person, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p join ${list} l on l.player_id = p.id`,
+      sql`select p.id, p.steam_id, p.nick, l.grp, exists (select 1 from tracker.alerts where player_id = p.id and user_id = ${u.id}) as alert, p.avatar, p.is_public, p.state, p.presence, p.title, p.title_since, p.title_min, p.checked, p.person, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p join ${list} l on l.player_id = p.id`,
       sql`select id, player_id, place, label, start, last from tracker.timeline where last > now() - interval '7 days' and player_id in (select player_id from ${list} l) order by start`,
       sql`select k, v from tracker.settings where k in ('last_poll', 'problems', 'addr_stats', 'steam_key')`,
       sql`select count(*) filter (where user_id = ${u.id})::int as mine, count(*) filter (where user_id is null)::int as common from tracker.lists`,
     ]);
     const o = Object.fromEntries(s.map((x) => [x.k, x.v]));
     const [seen, total] = (o.addr_stats ?? "0:0").split(":").map(Number);
-    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, alerts: u.alerts, discord: u.discord, kinds: u.kinds } };
+    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, watched: await watched(u, a), scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, alerts: u.alerts, discord: u.discord, kinds: u.kinds } };
   },
   // Поиск: сначала свои игроки (и их старые ники), потом люди из Steam; кто сейчас в Rust, выше
   async search(a, u) {
@@ -137,7 +139,7 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     const label = await labels([...live.values()].map((s) => s.addr), key);
     const steam = found.map((p) => {
       const st = live.get(p.id);
-      return { ...p, state: st ? stateOf(st) : "new", label: label(st?.addr ?? "") };
+      return { ...p, state: st ? stateOf(st) : "new", title: st?.title ?? "", label: label(st?.addr ?? "") };
     }).sort((x, y) => Number(y.state === "rust") - Number(x.state === "rust"));
     return { mine, steam, problem };
   },
@@ -157,6 +159,7 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     const p = await one(u, a.id);
     await sql`delete from tracker.lists where player_id = ${p.id} and user_id is not distinct from ${listOf(u, a)}::bigint`;
     await tidy();
+    await eraseAbout(p.id);
     return {};
   },
   // Весь свой список в общий. Заметки личные, их не переносим
@@ -174,16 +177,18 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
   // Проба уведомлений: id пустой — выдуманный игрок
   async test_event(a, u) {
     onlyOwner(u);
-    const kinds = (Array.isArray(a.kinds) ? a.kinds : []).filter((k) => KINDS.includes(k)).slice(0, 5), server = str(a.server, 100);
+    const kinds = (Array.isArray(a.kinds) ? a.kinds : []).filter((k) => KINDS.includes(k)).slice(0, 7), server = str(a.server, 100);
     if (!kinds.length) throw new Bad("Выберите событие");
     const p = a.id ? await one(u, a.id) : null, nick = p?.nick ?? "Тестовый игрок";
-    return await testEvents(u, kinds.map((kind) => ({ kind, nick, steamId: p?.steam_id ?? "", text: kind === "nick" ? `${nick} 2` : kind === "ban" ? "1" : server })), a.tg === true, a.discord === true);
+const count = Math.min(5, num(a.count)), names = [nick, "Второй", "Третий", "Четвёртый", "Пятый"].slice(0, count).join(", ");
+    return await testEvents(u, kinds.map((kind) => ({ playerId: p?.id ?? "", nick, kind: kind as "join", text: kind === "nick" ? `${nick} 2` : ["join", "leave", "move"].includes(kind) ? server : "", was: "", at: new Date() })), p?.steam_id ?? "", a.tg === true, a.discord === true,
+      a.team ? { g: str(a.team, 40), on: count, of: 5, names, ids: count && p ? [p.id] : [] } : null);
   },
-  // Список ссылок или SteamID в один состав
+  // Список ссылок или SteamID в одну команду
   async follow_many(a, u) {
     const grp = str(a.grp, 40), list = [...new Set(str(a.list, 10_000).split(/[\s,;]+/).filter(Boolean))];
-    if (!grp) throw new Bad("Назовите состав");
-    if (!list.length) throw new Bad("Вставьте ссылки на профили Steam или SteamID");
+    if (!grp) throw new Bad("Назовите команду");
+    if (!list.length) throw new Bad("Отметьте игроков или вставьте ссылки на профили Steam");
     if (list.length > 40) throw new Bad("За один раз можно добавить не больше 40 игроков");
     const bad: string[] = [], found: Steam[] = [];
     await each(list, 4, async (one) => { try { found.push(await resolveSteam(one)); } catch { bad.push(one.slice(0, 80)); } });
@@ -220,12 +225,14 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     return {};
   },
   async leave_squad(a, u) { const p = await one(u, a.id); await sql`update tracker.lists set grp = '' where player_id = ${p.id} and user_id is not distinct from ${listOf(u, a)}::bigint`; return {}; },
+  watch_team: (a, u) => watchTeam(u, a),
+  rename_team: (a, u) => renameTeam(u, a),
   async squad(a, u) {
     const grp = str(a.name, 40);
-    const members = await sql`select p.id, steam_id, nick, avatar, is_public, state, presence, person, checked, ${since} as since, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p join ${inList(listOf(u, a))} l on l.player_id = p.id where l.grp = ${grp} order by nick`;
-    if (!grp || !members.length) throw new Bad("В этом составе никого нет", 404);
+    const members = await sql`select p.id, steam_id, nick, avatar, is_public, state, presence, title, title_since, title_min, person, checked, ${since} as since, ${hereSql} as here, (select max(last) from tracker.timeline where player_id = p.id) as last_rust from tracker.players p join ${inList(listOf(u, a))} l on l.player_id = p.id where l.grp = ${grp} order by nick`;
+    if (!grp || !members.length) throw new Bad("В этой команде никого нет", 404);
     const sessions = await sql`select id, player_id, place, label, start, last from tracker.timeline where player_id in ${sql(members.map((m) => m.id))} and last > now() - interval '28 days' order by start`;
-    return { now: new Date(), name: grp, members, sessions };
+    return { now: new Date(), name: grp, watched: (await watched(u, a)).includes(grp), members, sessions };
   },
   async events(a, u) {
     return await sql`select e.id, e.at, e.kind, e.text, e.was, p.nick, p.steam_id, p.avatar from tracker.events e join tracker.players p on p.id = e.player_id where e.player_id in (select player_id from ${inList(listOf(u, a))} l) order by e.at desc, e.id desc limit 200`;
@@ -281,7 +288,7 @@ Deno.serve(async (req) => {
       if (a.action === "stop") { await botStop(a); return send({}); }
       throw new Bad("Не найдено", 404);
     }
-    if (a.action === "shared") { // отчёт по временной ссылке: без пароля, без заметок и состава
+    if (a.action === "shared") { // отчёт по временной ссылке: без пароля, без заметок и команды
       const [s] = await sql`select steam_id from tracker.shares where hash = ${await sha(str(a.token, 64))} and expires > now()`;
       if (!s) throw new Bad("Ссылка на отчёт больше не работает: она действует 3 дня", 404);
       return send(await profileOf(s.steam_id, null));
