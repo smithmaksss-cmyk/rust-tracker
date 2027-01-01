@@ -14,6 +14,13 @@ async function fromBot(key: string) {
   return d === 0;
 }
 
+// Отключили: пусть трекер сразу уберёт сообщения о них. Не ответил, уберёт сам при ближайшей проверке
+const hush = (key: string) => {
+  const p = fetch("https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api", { method: "POST", headers: { "Content-Type": "application/json", "x-bot": key }, body: '{"action":"quiet"}', signal: AbortSignal.timeout(20_000) }).then((r) => r.body?.cancel()).catch(() => {});
+  // deno-lint-ignore no-explicit-any
+  (globalThis as any).EdgeRuntime?.waitUntil(p);
+};
+
 type Item = { k: string; name: string; on: boolean };
 // Ключ команды короткий: в кнопку Telegram помещается 64 байта, а название бывает длиннее
 const teamKey = sql`'t' || left(md5(w.common::text || w.grp), 16)`;
@@ -65,9 +72,10 @@ Deno.serve(async (req) => {
     if (!me) return send(empty);
     // Остановили бота целиком
     if (a.act === "stop") { await (via === "discord" ? sql`update tracker.users set discord = false where id = ${me.id}` : sql`update tracker.users set alerts = false where id = ${me.id}`); return send({ ...empty, live: false }); }
-    if (a.act === "none") { await sql.begin(async (q) => { await q`delete from tracker.alerts where user_id = ${me.id}`; await q`delete from tracker.team_watch where user_id = ${me.id}`; }); return send({ ...empty, live: me.live }); }
+    if (a.act === "none") { await sql.begin(async (q) => { await q`delete from tracker.alerts where user_id = ${me.id}`; await q`delete from tracker.team_watch where user_id = ${me.id}`; }); hush(req.headers.get("x-bot")!); return send({ ...empty, live: me.live }); }
     const item = key.test(String(a.item)) ? String(a.item) : "";
     const note = item && (a.act === "on" || a.act === "off") ? await turn(me.id, item, a.act === "on") : "";
+    if (item && a.act === "off") hush(req.headers.get("x-bot")!);
     const all = await items(me.id), at = all.findIndex((x) => x.k === item), on = (x: Item) => x.on;
     let page: Item[];
     // Нажали на игрока: список остаётся тем же, чтобы можно было сразу включить обратно

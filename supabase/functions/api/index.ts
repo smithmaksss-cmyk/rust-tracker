@@ -3,7 +3,7 @@ import { type Args, Bad, num, random, same, saveSetting, setting, sha, sql, str 
 import { record } from "./deep.ts";
 import { findPerson, forget, guessesFor, hasLive, link, liveCheck, personFrom } from "./live.ts";
 import { KINDS } from "./events.ts";
-import { eraseAbout, renameTeam, setAlerts, testEvents, watched, watchTeam } from "./letters.ts";
+import { eraseAbout, hush, renameTeam, setAlerts, testEvents, watched, watchTeam } from "./letters.ts";
 import { labels, poll, stateOf } from "./watch.ts";
 import { botStop, bySite, fromBot, inList, limits, listOf, seenBy, tidy, type User } from "./people.ts";
 import { listServers, oneServer, serverOnline, serverPeople } from "./servers.ts";
@@ -315,6 +315,7 @@ Deno.serve(async (req) => {
     if (bot) {
       if (!await fromBot(bot)) throw new Bad("Нет доступа", 401);
       if (a.action === "stop") { await botStop(a); return send({}); }
+      if (a.action === "quiet") { hush(); return send({}); }
       throw new Bad("Не найдено", 404);
     }
     if (a.action === "shared") { // отчёт по временной ссылке: без пароля, без заметок и команды
@@ -331,7 +332,9 @@ Deno.serve(async (req) => {
     if (a.action === "logout") { await sql`delete from tracker.tokens where hash = ${token}`; return send({}); }
     const run = typeof a.action === "string" && Object.hasOwn(actions, a.action) ? actions[a.action] : null;
     if (!run) throw new Bad("Не найдено", 404);
-    return send(await run(a, ok));
+    const out = await run(a, ok);
+    if (["alert", "watch_team", "rename_team"].includes(a.action as string)) hush();
+    return send(out);
   } catch (e) {
     if (e instanceof Bad) return send({ error: e.message }, e.code);
     console.error(e);

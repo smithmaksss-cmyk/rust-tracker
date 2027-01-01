@@ -37,7 +37,7 @@ export async function notify(list: Happened[]) {
     box.events.push(of(e, w.steam_id)); mail.set(w.id, box);
   }
   if (!mail.size) return;
-  // Если кто-то из команды зашёл или вышел, пишем счёт: сколько её людей на сервере прямо сейчас
+  // Кто-то из команды зашёл или вышел: пишем счёт
   const teams = await sql`select w.user_id, w.grp, count(*)::int as total, count(*) filter (where p.mark->>'place' <> '')::int as up, string_agg(p.nick, ', ' order by p.nick) filter (where p.mark->>'place' <> '') as names,
       array_agg(p.id::text) filter (where p.mark->>'place' <> '') as up_ids, array_agg(p.id::text) as ids
     from tracker.team_watch w join tracker.lists l on ${inTeam} join tracker.players p on p.id = l.player_id where w.user_id in ${sql([...mail.keys()])} group by w.user_id, w.common, w.grp order by w.grp`;
@@ -68,23 +68,26 @@ async function deliver(list: Letter[]) {
 }
 
 // ---------- Убрать сообщения об игроке ----------
-// Игрока убрали из трекера: у всех, кому он больше не виден, сообщения о нём удаляем, а из общих с другими игроками вырезаем
+// Игрока убрали из трекера: у всех, кому он не виден, сообщения о нём удаляем, из общих вырезаем
 export async function eraseAbout(playerId: string) {
   const rows = await sql`select s.id, s.parts from tracker.sent s where s.players @> ${[playerId]}::bigint[]
     and not exists (select 1 from tracker.lists l where l.player_id = ${playerId} and (l.user_id = s.user_id or l.user_id is null))`;
   await cutOut(rows, playerId);
   if (rows.length) await sweep().catch((e) => console.error("sweep", (e as Error).message));
 }
-// Уведомления об игроке отключили: минуту ждём, вдруг случайно, потом убираем сообщения о нём из чата этого человека
+// Уведомления отключили: сразу убираем сообщения об игроке. Ещё минуту следим, не ушло ли сообщение в последний момент
 export async function quiet() {
   await sql`insert into tracker.heard (user_id, player_id) select user_id, player_id from ${subs} s on conflict (user_id, player_id) do update set off_at = null where heard.off_at is not null`;
   await sql`update tracker.heard h set off_at = now() where off_at is null and not exists (select 1 from ${subs} s where s.user_id = h.user_id and s.player_id = h.player_id)`;
-  for (const h of await sql`select user_id, player_id from tracker.heard where off_at <= now() - interval '1 minute' limit 100`) {
+  for (const h of await sql`select user_id, player_id from tracker.heard where off_at is not null limit 100`) {
     await cutOut(await sql`select id, parts from tracker.sent where user_id = ${h.user_id} and players @> ${[h.player_id]}::bigint[]`, h.player_id);
-    await sql`delete from tracker.heard where user_id = ${h.user_id} and player_id = ${h.player_id} and off_at is not null`;
+    await sql`delete from tracker.heard where user_id = ${h.user_id} and player_id = ${h.player_id} and off_at < now() - interval '1 minute'`;
   }
   await sweep(true);
 }
+// Ответ сайту и боту этого не ждёт
+// deno-lint-ignore no-explicit-any
+export const hush = () => (globalThis as any).EdgeRuntime?.waitUntil(quiet().catch((e) => console.error("quiet", e.message)));
 async function cutOut(rows: Iterable<unknown>, playerId: string) {
   for (const { id, parts: m } of rows as Iterable<{ id: string; parts: Parts }>) {
     const events = m.events.filter((e) => e.p !== String(playerId));
@@ -93,7 +96,7 @@ async function cutOut(rows: Iterable<unknown>, playerId: string) {
     await sql`update tracker.sent set parts = ${sql.json({ events, teams })}, players = ${players}::bigint[], todo = case when ${events.length} > 0 and todo is distinct from 'delete' then 'edit' else 'delete' end, tries = 0 where id = ${id}`;
   }
 }
-// Telegram не даёт удалять сообщения старше 48 часов, поэтому через 46 удаляем любое: два часа в запасе, если бот не отвечает.
+// Telegram не даёт удалять сообщения старше 48 часов, поэтому через 46 удаляем любое.
 // Новое удаляем сразу (fresh), а что не вышло — повторяем раз в 2 минуты
 export async function sweep(fresh = false) {
   await sql`update tracker.sent set todo = 'delete', tries = 0 where via = 'telegram' and at < now() - interval '46 hours' and todo is distinct from 'delete'`;
