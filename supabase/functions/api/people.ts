@@ -63,7 +63,7 @@ async function enter(who: Who) {
     const [me, ...rest] = rows;
     for (const old of rest) {
       for (const table of ["lists", "alerts"]) await t`update tracker.${t(table)} x set user_id = ${me.id} where user_id = ${old.id} and not exists (select 1 from tracker.${t(table)} y where y.user_id = ${me.id} and y.player_id = x.player_id)`;
-      await t`update tracker.tokens set user_id = ${me.id} where user_id = ${old.id}`;
+      for (const table of ["tokens", "sent"]) await t`update tracker.${t(table)} set user_id = ${me.id} where user_id = ${old.id}`;
       await t`delete from tracker.users where id = ${old.id}`;
     }
     await t`update tracker.users set discord_id = ${who.discord}, tg_id = ${who.tg}, off_since = null, name = ${nick || "Без имени"} where id = ${me.id}`;

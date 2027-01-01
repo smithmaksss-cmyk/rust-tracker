@@ -120,6 +120,7 @@ async function keepSession(playerId: string, place: string, was: string | null, 
 
 // ---------- То, что не спешит: раз в 2 минуты ----------
 async function chores(problems: Set<string>) {
+  await sweep().catch((e) => console.error("sweep", (e as Error).message));
   const now = new Date(), key = await setting("steam_key");
   await findFull(problems, now);
   const players = await sql`select id, steam_id, nick, told, bans from tracker.players where idle_since is null`;
@@ -136,7 +137,6 @@ async function chores(problems: Set<string>) {
   }
   await linkPlayers(problems, now);
   await checkRoles(now).catch((e) => console.error("roles", (e as Error).message));
-  await sweep().catch((e) => console.error("sweep", (e as Error).message));
   await saveSetting("problems", JSON.stringify([...problems]));
   await sql`delete from tracker.tokens where used < now() - interval '30 days'`;
   await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;

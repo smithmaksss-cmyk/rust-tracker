@@ -56,7 +56,7 @@ async function deliver(list: Letter[]) {
     for (const k of Object.keys(all) as (keyof Sent)[]) all[k].push(...r[k] ?? []);
     for (const [n, x] of part.entries()) if (r.ids?.[n]) {
       const players = [...new Set([...x.parts.events.map((e) => e.p), ...x.parts.teams.flatMap((t) => t.ids)])].filter(Boolean);
-      if (players.length) await sql`insert into tracker.sent (user_id, via, chat, msg, parts, players) values (${x.user}, ${x.via}, ${x.to}, ${r.ids[n]}, ${sql.json(x.parts)}, ${players}::bigint[])`;
+      await sql`insert into tracker.sent (user_id, via, chat, msg, parts, players) values (${x.user}, ${x.via}, ${x.to}, ${r.ids[n]}, ${sql.json(x.parts)}, ${players}::bigint[])`;
     }
   }
   // Личка закрыта или бот заблокирован: больше не пишем, пока человек сам не включит
@@ -79,9 +79,11 @@ export async function eraseAbout(playerId: string) {
   }
   if (rows.length) await sweep().catch((e) => console.error("sweep", (e as Error).message));
 }
+// Telegram не даёт удалять сообщения старше 48 часов, поэтому через 46 удаляем любое: два часа в запасе, если бот не отвечает.
 // Не успели или бот не ответил: продолжит ближайшая проверка
 export async function sweep() {
-  const rows = await sql`update tracker.sent set tries = tries + 1 where id in (select id from tracker.sent where todo is not null and tries < 6 order by id desc limit 60) returning id, via, chat, msg, at, todo, parts`;
+  await sql`update tracker.sent set todo = 'delete', tries = 0 where via = 'telegram' and at < now() - interval '46 hours' and todo is distinct from 'delete'`;
+  const rows = await sql`update tracker.sent set tries = tries + 1 where id in (select id from tracker.sent where todo is not null and (tries < 6 or via = 'telegram' and at between now() - interval '48 hours' and now() - interval '46 hours') order by tries, id limit 60) returning id, via, chat, msg, at, todo, parts`;
   if (!rows.length) return;
   const r: { done?: boolean[] } = await bot({ action: "erase", list: rows.map((x) => ({ via: x.via, to: x.chat, id: x.msg, ...(x.todo === "edit" ? { text: render(x.via, x.parts) } : {}) })) });
   const ok = (todo: string) => rows.filter((x, i) => r.done?.[i] && x.todo === todo).map((x) => x.id);
