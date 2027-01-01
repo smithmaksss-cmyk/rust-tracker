@@ -73,24 +73,33 @@ async function loadAll(person: string) {
 export const forget = async (person: string | null) => {
   if (person) for (const [t, c] of [["visits", "person"], ["people", "id"], ["person_info", "id"]]) await sql`delete from ${sql(`tracker.${t}`)} where ${sql(c)} = ${person}`;
 };
-// Каждые 2 минуты: только последние сеансы тех, кто в трекере
+// Последние сеансы тех, кто в трекере. За кем следят с уведомлениями, тех чаще; only: открыли страницу игрока
 export async function liveCheck(problems: Set<string>, now: Date, only?: string) {
   if (!hasLive()) return;
-  const due = await sql`select p.id, p.person, coalesce((i.data->>'full')::boolean, false) as full from tracker.players p left join tracker.person_info i on i.id = p.person
-    where p.person is not null and p.idle_since is null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${new Date(now.getTime() - 0.8 * MIN)}) order by p.visits_at nulls first limit 150`;
-  let whole = 2;
+  const due = await sql`select p.id, p.person, coalesce((i.data->>'full')::boolean, false) as full, a.yes from tracker.players p left join tracker.person_info i on i.id = p.person
+    cross join lateral (select exists (select 1 from tracker.alerts where player_id = p.id) as yes) a
+    where p.person is not null and p.idle_since is null ${only ? sql`and p.id = ${only}` : sql``} and (p.visits_at is null or p.visits_at < ${now}::timestamptz - case when a.yes then interval '25 seconds' else interval '100 seconds' end) order by a.yes desc, p.visits_at nulls first limit 60`;
   await each([...due], 6, async (p) => {
     try {
-      if (!p.full && whole-- > 0) await loadAll(p.person); else await sessionsOf(p.person, 1, 20, now);
+      if (!only && left < 60) return;
       await sql`update tracker.players set visits_at = ${now} where id = ${p.id}`;
+      if (only && !p.full) await loadAll(p.person); else await sessionsOf(p.person, 1, 20, now);
     } catch (e) { console.error(e); problems.add(trouble(e)); }
   });
 }
-// Кто сейчас на сервере, даже если в Steam он невидимка
-export async function hereNow(now: Date) {
-  const rows = await sql`select distinct on (v.person) v.person, n.addr, n.name from tracker.visits v join tracker.players p on p.person = v.person join tracker.venues n on n.id = v.venue
-    where v.stop is null and v.seen > ${new Date(now.getTime() - 6 * MIN)} order by v.person, v.start desc`;
-  return new Map(rows.map((r) => [String(r.person), { addr: String(r.addr), name: String(r.name) }]));
+// Кому вся история ещё не загружена: по двое за раз
+export async function findFull(problems: Set<string>, _now: Date) {
+  if (!hasLive()) return;
+  for (const p of await sql`select p.person from tracker.players p left join tracker.person_info i on i.id = p.person where p.person is not null and p.idle_since is null and not coalesce((i.data->>'full')::boolean, false) limit 2`) {
+    try { await loadAll(p.person); } catch (e) { console.error(e); problems.add(trouble(e)); }
+  }
+}
+// Последний сеанс каждого: где и когда зашёл, вышел ли. Работает, даже если в Steam он невидимка
+export type Site = { addr: string; start: number; stop: number | null };
+export async function lastSeen(now: Date) {
+  const rows = await sql`select distinct on (v.person) v.person, n.addr, v.start, v.stop, v.seen from tracker.visits v join tracker.players p on p.person = v.person and p.idle_since is null join tracker.venues n on n.id = v.venue
+    where n.addr <> '' and v.start > now() - interval '40 hours' order by v.person, v.start desc`;
+  return new Map<string, Site>(rows.filter((r) => r.stop || now.getTime() - r.seen.getTime() < 6 * MIN).map((r) => [String(r.person), { addr: String(r.addr), start: r.start.getTime(), stop: r.stop?.getTime() ?? null }]));
 }
 
 // ---------- Чья это история: ищем игрока серверов по его Steam ----------
@@ -176,10 +185,10 @@ export async function linkPlayers(problems: Set<string>, now: Date) {
       const venue = await venueOf(t.place), open = t.sid === t.session_id, start = t.start.getTime(), last = t.last.getTime();
       const sawStart = start > t.created.getTime() + 3 * MIN;
       let list: Row[] = [];
-      if (venue) list = open ? await onlineAt(venue) : sawStart ? await between(venue, start - 4 * MIN, start + MIN) : [];
+      if (venue) list = open ? await onlineAt(venue) : sawStart ? await between(venue, start - 4 * MIN, start + 2.5 * MIN) : [];
       list = list.filter((x) => x.p !== String(t.person_not));
-      const near = (x: Row) => Date.parse(x.s) >= start - 4 * MIN && Date.parse(x.s) <= start + MIN;
-      const gone = (x: Row) => !!x.e && Date.parse(x.e) >= last - MIN && Date.parse(x.e) <= last + 4.5 * MIN;
+      const near = (x: Row) => Date.parse(x.s) >= start - 4 * MIN && Date.parse(x.s) <= start + 2.5 * MIN;
+      const gone = (x: Row) => !!x.e && Date.parse(x.e) >= last - 2 * MIN && Date.parse(x.e) <= last + 4.5 * MIN;
       const names = new Set((t.nicks ?? []).map(plain));
       let same = list.filter((x) => names.has(plain(x.n)));
       if (new Set(same.map((x) => x.p)).size > 1) same = same.filter((x) => (!sawStart || near(x)) && (open || gone(x)));

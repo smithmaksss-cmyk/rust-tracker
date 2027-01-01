@@ -1,112 +1,15 @@
 // Трекер игроков Rust: поиск и профили игроков, данные для сайта, проверка по расписанию.
-import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, saveSetting, setPassword, setting, sha, sql, str } from "./core.ts";
+import { type Args, Bad, num, random, same, saveSetting, setting, sha, sql, str } from "./core.ts";
 import { record } from "./deep.ts";
-import { findPerson, forget, guessesFor, hasLive, hereNow, link, linkPlayers, liveCheck, personFrom } from "./live.ts";
-import { type Happened, note, presence as presenceEvents } from "./events.ts";
-import { begin, botStart, botStop, byButton, byCode, bySite, checkRoles, fromBot, inList, KINDS, limits, listOf, notify, seenBy, setAlerts, testEvents, tidy, type User } from "./people.ts";
-import { aliases, banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
+import { findPerson, forget, guessesFor, hasLive, link, liveCheck, personFrom } from "./live.ts";
+import { labels, poll, stateOf } from "./watch.ts";
+import { botStop, bySite, fromBot, inList, KINDS, limits, listOf, seenBy, setAlerts, testEvents, tidy, type User } from "./people.ts";
+import { aliases, checkKey, each, fullProfile, resolveSteam, searchSteam, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
-const GAP_MS = 7 * 60_000; // проверки идут раз в 2 минуты; короткий пропуск сеанс не рвёт
 
-// ---------- Проверка игроков ----------
-async function poll(manual: boolean) {
-  const wait = manual ? 20 : 60;
-  const lock = await sql`insert into tracker.settings values ('poll_started', extract(epoch from now())::text)
-    on conflict (k) do update set v = excluded.v where excluded.v::float - tracker.settings.v::float > ${wait} returning 1`;
-  if (!lock.length) return;
-  const problems = new Set<string>();
-  const key = await setting("steam_key");
-  const now = new Date();
-
-  await liveCheck(problems, now);
-  const here = await hereNow(now);
-  const players = await sql`select id, steam_id, nick, avatar, told, bans, person from tracker.players where idle_since is null`;
-  let steam = new Map<string, Steam>();
-  if (players.length) { try { steam = await steamInfo(players.map((p) => p.steam_id), key, problems); } catch (e) { problems.add((e as Error).message); } }
-
-  let inRust = 0, withAddr = 0;
-  const happened: Happened[] = [];
-  await each([...players], 4, async (p) => {
-    const st = steam.get(p.steam_id);
-    if (!st) return; // Steam не ответил про игрока: ничего не меняем, сайт покажет, что данные старые
-    const nick = str(st.nick, 64) || p.nick;
-    await sql`insert into tracker.nicks (player_id, nick, first, last) values (${p.id}, ${nick}, ${now}, ${now}) on conflict (player_id, nick) do update set last = excluded.last`;
-    let state = stateOf(st);
-    let presence = "", session: Awaited<ReturnType<typeof keepSession>> | null = null;
-    if (state === "rust") { inRust++; if (st.addr) withAddr++; }
-    // Сервер видит игрока, даже если в Steam он невидимка или скрыл игру
-    const at = p.person ? here.get(String(p.person)) : undefined;
-    if (at?.addr) { state = "rust"; st.addr ||= at.addr; }
-    if (state === "rust") {
-      if (st.game === RUST) presence = await presenceOf(p.steam_id);
-      if (presence === "Main menu" && !st.addr) state = "menu";
-      else session = await keepSession(p.id, st.addr, presence, key, now);
-    }
-    await sql`update tracker.players set nick = ${nick}, avatar = ${st.avatar || p.avatar}, is_public = ${st.isPublic}, state = ${state}, presence = ${presence}, session_id = ${session?.id ?? null}, checked = ${now} where id = ${p.id}`;
-    happened.push(...await presenceEvents({ id: p.id, nick: p.nick, told: p.told }, nick, session, now, GAP_MS));
-  });
-  if (key && players.length && Date.now() - Date.parse((await setting("bans_at")) ?? "0") > 60 * 60_000) {
-    const bans = await banCounts(players.map((p) => p.steam_id), key);
-    for (const p of players) {
-      const n = bans.get(p.steam_id);
-      if (n === undefined || n === p.bans) continue;
-      if (p.bans !== null && n > p.bans) happened.push(await note({ id: p.id, nick: p.nick, told: p.told }, "ban", String(n), String(p.bans), now));
-      await sql`update tracker.players set bans = ${n} where id = ${p.id}`;
-    }
-    await saveSetting("bans_at", now.toISOString());
-  }
-  try { await notify(happened); } catch (e) { console.error((e as Error).message); problems.add("Бот Telegram не отвечает, уведомления не ушли"); }
-  if (key && inRust) {
-    const [a, b] = ((await setting("addr_stats")) ?? "0:0").split(":").map(Number);
-    await saveSetting("addr_stats", `${a + withAddr}:${b + inRust}`);
-  }
-  await linkPlayers(problems, now);
-  await checkRoles(now).catch((e) => console.error("roles", (e as Error).message));
-  await saveSetting("problems", JSON.stringify([...problems]));
-  await saveSetting("last_poll", now.toISOString());
-  await sql`delete from tracker.login_fails where at < now() - interval '1 day'`;
-  await sql`delete from tracker.profiles where at < now() - interval '7 days'`;
-  await sql`delete from tracker.events where at < now() - interval '60 days'`;
-  await sql`delete from tracker.shares where expires < now()`;
-  for (const p of await sql`delete from tracker.players where idle_since < now() - interval '7 days' returning person`) await forget(p.person);
-}
-
-const stateOf = (st: Pick<Steam, "game" | "online" | "isPublic">) => (st.game === RUST ? "rust" : st.game ? "other" : st.online ? "online" : st.isPublic ? "offline" : "hidden");
 async function rememberNicks(playerId: number, list: { nick: string; at: string | Date | null }[]) {
   for (const n of list) await sql`insert into tracker.nicks (player_id, nick, first, last) values (${playerId}, ${n.nick}, ${n.at}, ${n.at}) on conflict (player_id, nick) do update set first = least(tracker.nicks.first, excluded.first)`;
-}
-
-async function keepSession(playerId: number, addr: string, presence: string, key: string | undefined, now: Date): Promise<{ id: string; place: string; label: string }> {
-  const [prev] = await sql`select * from tracker.sessions where player_id = ${playerId} order by last desc, id desc limit 1`;
-  const fresh = prev && now.getTime() - prev.last.getTime() <= GAP_MS;
-  let place = "rust", label = "";
-  if (addr) {
-    place = addr;
-    label = await placeName(addr, key);
-  }
-  // Адрес может пропасть на одну проверку: если человек никуда не подключается, это тот же сеанс
-  if (fresh && prev.place !== "hours" && (prev.place === place || (!addr && !presence.startsWith("Connecting")))) {
-    await sql`update tracker.sessions set last = ${now} ${addr && label ? sql`, label = ${label}` : sql``} where id = ${prev.id}`;
-    return { id: prev.id, place: prev.place, label: addr && label ? label : prev.label };
-  }
-  const [added] = await sql`insert into tracker.sessions (player_id, place, label, start, last) values (${playerId}, ${place}, ${label}, ${now}, ${now}) returning id`;
-  return { id: added.id, place, label };
-}
-// Понятные названия для набора адресов; за один раз спрашиваем у Steam не больше 12 новых
-async function labels(addrs: string[], key?: string) {
-  const out = new Map<string, string>();
-  for (const a of [...new Set(addrs.filter(Boolean))].slice(0, 12)) out.set(a, await placeName(a, key));
-  return (a: string) => (a ? out.get(a) ?? a : "");
-}
-async function placeName(addr: string, key?: string) {
-  const [known] = await sql`select name, checked < now() - interval '1 day' as old from tracker.places where addr = ${addr}`;
-  if (known && !known.old) return known.name || addr;
-  const [ip, port] = addr.split(":");
-  let name = known?.name ?? "";
-  if (key) { try { name = pick(await serversAt(ip, key), Number(port))?.name ?? name; } catch { /* покажем адрес */ } }
-  await sql`insert into tracker.places (addr, name) values (${addr}, ${name}) on conflict (addr) do update set name = excluded.name, checked = now()`;
-  return name || addr;
 }
 
 // ---------- Действия сайта ----------
@@ -116,9 +19,10 @@ const one = async (u: User, id: unknown) => {
   return p;
 };
 
-// Где игрок сейчас: список сервера точнее, иначе то, что показал Steam
+// Где игрок сейчас. Список сервера знает, когда он зашёл на самом деле, но, если Steam показал уже другой сервер, верим Steam
 const hereSql = sql`(select json_build_object('label', label, 'place', place, 'start', start) from (
-  (select n.name as label, n.addr as place, v.start, 0 as o from tracker.visits v join tracker.venues n on n.id = v.venue where v.person = p.person and v.stop is null and v.seen > now() - interval '10 minutes' order by v.start desc limit 1)
+  (select n.name as label, n.addr as place, v.start, case when exists (select 1 from tracker.sessions s where s.id = p.session_id and s.place like '%:%' and s.place <> n.addr) then 2 else 0 end as o
+    from tracker.visits v join tracker.venues n on n.id = v.venue where v.person = p.person and v.stop is null and v.seen > now() - interval '10 minutes' order by v.start desc limit 1)
   union all select s.label, s.place, s.start, 1 from tracker.sessions s where s.id = p.session_id order by o limit 1) h)`;
 const since = sql`case when p.person is null then p.created else least(p.created, now() - interval '88 days') end`;
 
@@ -204,7 +108,6 @@ async function addPlayer(st: Steam, list: string | null, grp: string) {
 }
 
 const onlyOwner = (u: User) => { if (!u.owner) throw new Bad("Это может только владелец трекера", 403); };
-const ownerId = async () => (await sql`select id from tracker.users where owner`)[0].id as string;
 
 const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
   async overview(a, u) {
@@ -217,7 +120,7 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     ]);
     const o = Object.fromEntries(s.map((x) => [x.k, x.v]));
     const [seen, total] = (o.addr_stats ?? "0:0").split(":").map(Number);
-    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, spqr: !!u.discord_id, alerts: u.alerts, kinds: u.kinds } };
+    return { now: new Date(), lastPoll: o.last_poll ?? null, problems: JSON.parse(o.problems ?? "[]"), hasKey: !!o.steam_key, live: hasLive(), addrSeen: seen, addrTotal: total, players, recent, scope: listOf(u, a) ? "mine" : "all", mine: n.mine, common: n.common, me: { name: u.name, owner: u.owner, tg: !!u.tg_id, alerts: u.alerts, discord: u.discord, kinds: u.kinds } };
   },
   // Поиск: сначала свои игроки (и их старые ники), потом люди из Steam; кто сейчас в Rust, выше
   async search(a, u) {
@@ -274,7 +177,7 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     const kinds = (Array.isArray(a.kinds) ? a.kinds : []).filter((k) => KINDS.includes(k)).slice(0, 5), server = str(a.server, 100);
     if (!kinds.length) throw new Bad("Выберите событие");
     const p = a.id ? await one(u, a.id) : null, nick = p?.nick ?? "Тестовый игрок";
-    return await testEvents(u, kinds.map((kind) => ({ kind, nick, steamId: p?.steam_id ?? "", text: kind === "nick" ? `${nick} 2` : kind === "ban" ? "1" : server })));
+    return await testEvents(u, kinds.map((kind) => ({ kind, nick, steamId: p?.steam_id ?? "", text: kind === "nick" ? `${nick} 2` : kind === "ban" ? "1" : server })), a.tg === true, a.discord === true);
   },
   // Список ссылок или SteamID в один состав
   async follow_many(a, u) {
@@ -350,7 +253,6 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     await poll(true);
     return {};
   },
-  async password(a, u) { onlyOwner(u); await setPassword(str(a.password, 200)); return { token: await newToken(u.id) }; },
   async poll() { await poll(true); return {}; },
 };
 
@@ -376,36 +278,17 @@ Deno.serve(async (req) => {
     const bot = req.headers.get("x-bot");
     if (bot) {
       if (!await fromBot(bot)) throw new Bad("Нет доступа", 401);
-      if (a.action === "start") return send(await botStart(a));
       if (a.action === "stop") { await botStop(a); return send({}); }
       throw new Bad("Не найдено", 404);
-    }
-    if (a.action === "setup") { // один раз: владелец по одноразовой ссылке задаёт пароль
-      await guard(ip);
-      const code = await setting("setup_code");
-      if (!code || !same(await sha(str(a.code, 100)), code)) { await failed(ip); throw new Bad("Ссылка для первого входа уже использована или неверна", 401); }
-      await setPassword(str(a.password, 200));
-      await sql`delete from tracker.settings where k = 'setup_code'`;
-      return send({ token: await newToken(await ownerId()) });
-    }
-    if (a.action === "login") {
-      await guard(ip);
-      const [salt, hash] = ((await setting("password")) ?? ":").split(":");
-      if (!hash) throw new Bad("Пароль ещё не задан. Откройте ссылку для первого входа", 401);
-      if (!same(await passHash(str(a.password, 200), salt), hash)) { await failed(ip); throw new Bad("Неверный пароль", 401); }
-      return send({ token: await newToken(await ownerId()) });
     }
     if (a.action === "shared") { // отчёт по временной ссылке: без пароля, без заметок и состава
       const [s] = await sql`select steam_id from tracker.shares where hash = ${await sha(str(a.token, 64))} and expires > now()`;
       if (!s) throw new Bad("Ссылка на отчёт больше не работает: она действует 3 дня", 404);
       return send(await profileOf(s.steam_id, null));
     }
-    if (a.action === "tg_begin") return send(await begin(a, ip));
-    if (a.action === "tg_code") return send(await byCode(a));
-    if (a.action === "tg_open") return send(await byButton(a));
     if (a.action === "spqr") return send(await bySite(a, ip));
     const token = await sha(req.headers.get("x-token") ?? "");
-    const [user] = await sql<(User & { off_since: Date | null })[]>`with t as (update tracker.tokens set used = now() where hash = ${token} returning user_id) select u.id, u.tg_id, u.discord_id, u.name, u.owner, u.alerts, u.kinds, u.off_since from t join tracker.users u on u.id = t.user_id`;
+    const [user] = await sql<(User & { off_since: Date | null })[]>`with t as (update tracker.tokens set used = now() where hash = ${token} returning user_id) select u.id, u.tg_id, u.discord_id, u.name, u.owner, u.alerts, u.discord, u.kinds, u.off_since from t join tracker.users u on u.id = t.user_id`;
     const ok = user && !user.off_since ? user : null;
     if (user?.off_since) throw new Bad("Доступ закрыт: трекер открыт гражданам и сенаторам SPQR", 401);
     if (!ok) throw new Bad("Войдите заново", 401);

@@ -1,5 +1,5 @@
 'use strict';
-const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', BOT = 'SPQRust_App', SPQR = '/SPQR/', SPQR_KEY = 'sb-caevkajdjnblyrrhlvgp-auth-token';
+const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', SPQR = '/SPQR/', SPQR_KEY = 'sb-caevkajdjnblyrrhlvgp-auth-token';
 const HOUR = 3_600_000, DAY = 24 * HOUR, STALE = 10 * 60_000;
 const app = document.getElementById('app');
 
@@ -7,7 +7,7 @@ const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
 let token = store.get('tracker-token') || '';
-const setToken = t => { token = t; store.set('tracker-token', t || null); if (t) store.set('tracker-out', null); knock = newKnock(); };
+const setToken = t => { token = t; store.set('tracker-token', t || null); if (t) store.set('tracker-out', null); };
 let scope = store.get('tracker-list') === 'all' ? 'all' : 'mine'; // какой список открыт: свой или общий
 
 let toastTimer;
@@ -22,7 +22,7 @@ async function call(action, args = {}) {
     r = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ action, scope, ...args }) });
     body = await r.json();
   } catch { throw new Error('Нет связи с сервером трекера'); }
-  if (r.status === 401 && token && !['login', 'setup', 'shared', 'tg_open'].includes(action)) { setToken(''); data = null; render(); toast(body.error); }
+  if (r.status === 401 && token && action !== 'shared') { setToken(''); data = null; render(); toast(body.error); }
   if (!r.ok) throw new Error(body.error || 'Ошибка сервера');
   return body;
 }
@@ -96,7 +96,7 @@ function shell(tab, top, html) {
   const on = id => (tab === id ? 'aria-current="page"' : '');
   app.innerHTML = `<header class="top"><div class="top-in">${wordmark()}
     <nav class="tabs">${tabs().map(([id, text]) => `<a href="#/${id}" ${on(id)}>${text}</a>`).join('')}</nav>
-    <div class="me"><span id="sync"></span><a class="button small home" href="${SPQR}">${icon('back', 18)}<span><span class="long">Вернуться на к</span><span class="short">К</span>лановый сайт</span></a><a class="button icon-btn bell ${data?.me.tg && data.me.alerts ? 'live' : ''}" href="#/alerts" ${on('alerts')} title="Уведомления" aria-label="Уведомления">${icon('bell', 22)}</a><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
+    <div class="me"><span id="sync"></span><a class="button small home" href="${SPQR}">${icon('back', 18)}<span><span class="long">Вернуться на к</span><span class="short">К</span>лановый сайт</span></a><a class="button icon-btn bell ${data && heard(data.me) ? 'live' : ''}" href="#/alerts" ${on('alerts')} title="Уведомления" aria-label="Уведомления">${icon('bell', 22)}</a><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
     ${top}<main>${html}</main>
     <div class="dock-wrap"><div class="dock-more" id="more" hidden>${tabs().slice(4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
       <nav class="dock">${TABS.slice(0, 4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}<button data-act="more" class="${['kills', 'settings', 'dev'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button></nav></div>`;
@@ -113,13 +113,8 @@ function syncText() {
 
 // ---------- Вход ----------
 function loginView() {
-  const code = route()[0] === 'setup' ? route()[1] || '' : '';
   document.title = 'Вход · Трекер Rust';
-  app.innerHTML = code
-    ? `<form class="login" data-form="setup"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Придумайте пароль</h1><p class="dim">Не короче 10 символов. С ним будете входить вы и тот, кому вы его дадите.</p>
-       <input type="hidden" name="code" value="${esc(code)}"><label>Пароль<input name="password" type="password" minlength="10" autocomplete="new-password" required autofocus></label><button class="main">Сохранить и войти</button></form>`
-    : `<div class="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1>${loginNote ? `<p class="warn">${esc(loginNote)}</p>` : ''}${knock.sent ? codeForm() : `${spqrButton('Войти через SPQR')}${tgButton('Войти через Telegram')}`}
-       <details><summary>Войти по паролю</summary><form class="stack" data-form="login"><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form></details></div>`;
+  app.innerHTML = `<div class="login"><img src="img/shield.webp" alt="" width="42" height="80"><h1>Трекер</h1>${loginNote ? `<p class="warn">${esc(loginNote)}</p>` : ''}${spqrButton('Войти через SPQR')}</div>`;
 }
 // Сайт SPQR живёт на том же адресе, поэтому его вход виден и здесь. Продлевает его библиотека самого сайта
 let loginNote = '', tried = false, spqrDb;
@@ -139,13 +134,6 @@ async function enterSpqr() {
   setToken((await call('spqr', { jwt })).token);
   data = null;
 }
-// Вход через бота: код в ссылке и ключ придумывает браузер, ключ остаётся в нём. Бот присылает код, его вписывают здесь
-const hex = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
-const newKnock = () => ({ start: hex(), key: hex(), sent: false });
-let knock = newKnock();
-const tgButton = text => `<a class="button" data-act="knock" href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">${icon('send')}${text}</a>`;
-const codeForm = () => `<form class="stack" data-form="code"><p>Нажмите «Старт» в боте и впишите код из его сообщения.</p><label>Код<input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus></label><button class="main">Готово</button><a href="https://t.me/${BOT}?start=t_${knock.start}" target="_blank" rel="noopener noreferrer">Открыть бота ещё раз</a><button type="button" class="plain small" data-act="knock_again">Начать заново</button></form>`;
-
 // ---------- Игроки ----------
 const findForm = (q = '') => `<form class="bar find" data-form="find"><input name="q" type="search" value="${esc(q)}" placeholder="Ник, SteamID или ссылка на профиль" aria-label="Ник, SteamID или ссылка на профиль" autocomplete="off" required><button class="main">Найти</button></form>`;
 
@@ -557,7 +545,7 @@ function squadView(r) {
 // ---------- События ----------
 function eventsView(list) {
   document.title = 'События · Трекер Rust';
-  const say = e => ({ join: `зашёл в игру${e.text ? `: ${esc(e.text)}` : ', сервер скрыт'}`, leave: `вышел из игры${e.text ? `: ${esc(e.text)}` : ''}`, move: `теперь на сервере ${esc(e.text)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
+  const say = e => ({ join: e.text ? `зашёл на сервер: ${esc(e.text)}` : 'зашёл в Rust, сервер скрыт', leave: e.text ? `вышел с сервера: ${esc(e.text)}` : 'вышел из Rust', move: `теперь на сервере ${esc(e.text)}`, nick: `сменил ник, раньше был ${esc(e.was)}`, ban: `<span class="warn">получил бан: было ${esc(e.was)}, стало ${esc(e.text)}</span>` })[e.kind];
   shell('events', band('События', { side: scopes() }), `${list.length ? `<div class="list"><ul class="rows">${list.map((e, i) => `<li><a class="row event" href="#/p/${e.steam_id}">${face(e)}<div class="cut"><div class="name cut">${esc(e.nick)}</div><div class="sub">${say(e)}</div></div><span class="num dim">${i && date(list[i - 1].at) === date(e.at) ? '' : `${date(e.at)}, `}${time(e.at)}</span></a></li>`).join('')}</ul></div>` : '<div class="note"><p>Событий пока нет. Они появятся, когда игроки из трекера зайдут в Rust.</p></div>'}`);
 }
 
@@ -596,41 +584,43 @@ async function readLog(file) {
 }
 
 // ---------- Уведомления ----------
-const KINDS = [['join', 'Зашёл в Rust', '🟢'], ['leave', 'Вышел', '⚪️'], ['move', 'Сменил сервер', '🔵'], ['nick', 'Сменил ник', '✏️'], ['ban', 'Получил бан', '⛔️']];
-function telegramHtml(me) {
-  if (!me.tg) return `<p>Бот SPQR напишет, когда игрок зайдёт, выйдет или сменит сервер.</p>${me.spqr ? `<p>Привяжите Telegram <a href="${SPQR}#/me" target="_blank">в профиле SPQR</a>. Здесь он появится сам в течение 10 минут.</p>` : `<div>${spqrButton('Подключить аккаунт SPQR')}</div>`}`;
-  return `<label class="check"><input type="checkbox" data-alert="on" ${me.alerts ? 'checked' : ''}> Присылать в Telegram</label>
-    <div class="checks" ${me.alerts ? '' : 'hidden'}>${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>`;
+const KINDS = [['join', 'Зашёл на сервер', '🟢'], ['leave', 'Вышел с сервера', '⚪️'], ['move', 'Сменил сервер', '🔵'], ['nick', 'Сменил ник', '✏️'], ['ban', 'Получил бан', '⛔️']];
+const heard = me => (me.tg && me.alerts) || me.discord;
+function waysHtml(me) {
+  return `<div class="checks"><label class="check"><input type="checkbox" data-alert="on" ${me.tg && me.alerts ? 'checked' : ''} ${me.tg ? '' : 'disabled'}> Telegram</label><label class="check"><input type="checkbox" data-alert="discord" ${me.discord ? 'checked' : ''}> Discord</label></div>
+    ${me.tg ? '' : `<p class="sub">Telegram привяжите <a href="${SPQR}#/me" target="_blank">в профиле SPQR</a>, здесь он появится в течение 10 минут.</p>`}
+    <div id="kinds" ${heard(me) ? '' : 'hidden'}><h3>О чём</h3><div class="checks">${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div></div>`;
 }
 function alertsView() {
   document.title = 'Уведомления · Трекер Rust';
   const list = [...data.players].sort((a, b) => b.alert - a.alert || a.nick.localeCompare(b.nick, 'ru'));
-  shell('alerts', band('Уведомления', { side: scopes() }), `<section class="card"><h2>Telegram</h2>${telegramHtml(data.me)}</section>
+  shell('alerts', band('Уведомления', { side: scopes() }), `<section class="card"><h2>Присылать в личку</h2>${waysHtml(data.me)}</section>
     <h2>О ком сообщать</h2>${list.length ? `<div class="list"><ul class="rows">${list.map(p => `<li><label class="row pickrow">${face(p)}<span class="name cut">${esc(p.nick)}</span><input type="checkbox" data-bell="${p.id}" ${p.alert ? 'checked' : ''}></label></li>`).join('')}</ul></div>` : '<div class="note"><p>В этом списке пока никого нет.</p></div>'}`);
 }
 
 // ---------- Тест уведомлений ----------
-let sent = [], probe = { id: '', server: '' };
+let sent = [], probe = { id: '', server: '', way: '' };
 function devView() {
   if (!data.me.owner) return playersView();
   document.title = 'Тест · Трекер Rust';
   const servers = [...new Set(data.recent.map(s => s.label).filter(Boolean))].slice(0, 30);
+  probe.way ||= data.me.discord ? data.me.tg ? 'both' : 'discord' : 'tg';
   probe.server ||= data.recent.at(-1)?.label || 'Rustoria.co - EU Long';
-  shell('dev', band('Тест уведомлений', { lead: '<span class="dim">Приходят только вам, в личку от бота SPQR</span>' }), data.me.tg ? `<section class="card"><div class="fields"><label>Игрок<select id="probe-id"><option value="">Тестовый игрок</option>${data.players.map(p => `<option value="${p.id}" ${String(p.id) === probe.id ? 'selected' : ''}>${esc(p.nick)}</option>`).join('')}</select></label>
+  shell('dev', band('Тест уведомлений', { lead: '<span class="dim">Приходят только вам, в личку от бота SPQR</span>' }), `<section class="card"><div class="fields"><label>Куда<select id="probe-way">${[['tg', 'Telegram'], ['discord', 'Discord'], ['both', 'Telegram и Discord']].map(([v, t]) => `<option value="${v}" ${v === probe.way ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Игрок<select id="probe-id"><option value="">Тестовый игрок</option>${data.players.map(p => `<option value="${p.id}" ${String(p.id) === probe.id ? 'selected' : ''}>${esc(p.nick)}</option>`).join('')}</select></label>
       <label>Сервер<input id="probe-server" value="${esc(probe.server)}" maxlength="100" list="probe-servers" autocomplete="off"><datalist id="probe-servers">${servers.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
       <h3>Одно событие</h3><div class="links">${KINDS.map(([k, t, m]) => `<button data-act="probe" data-kinds="${k}">${m} ${t}</button>`).join('')}</div>
       <h3>Как в жизни</h3><div class="links"><button data-act="probe_story">Зашёл → сменил сервер → вышел</button><button data-act="probe" data-kinds="join,nick,ban">Три события в одном сообщении</button></div></section>
-    <section class="card"><h2>Отправлено</h2><div id="sent"></div></section>` : `<section class="card">${telegramHtml(data.me)}</section>`);
+    <section class="card"><h2>Отправлено</h2><div id="sent"></div></section>`);
   sentView();
 }
 function sentView() {
   const box = document.getElementById('sent');
-  if (box) box.innerHTML = sent.length ? `<ul class="sent">${sent.map(x => `<li><span class="num dim">${new Date(x.at).toLocaleTimeString('ru')}</span><div class="${x.bad ? 'warn' : ''}">${esc(x.text).replaceAll('\n', '<br>')}${x.off ? `<div class="sub">Вживую не придёт: выключено в уведомлениях</div>` : ''}</div></li>`).join('')}</ul>` : `<div class="empty">${icon('send', 24)}Пока ничего</div>`;
+  if (box) box.innerHTML = sent.length ? `<ul class="sent">${sent.map(x => `<li><span class="num dim">${new Date(x.at).toLocaleTimeString('ru')}</span><div class="${x.bad ? 'warn' : ''}">${esc(x.text).replaceAll('\n', '<br>')}${x.fail ? `<div class="warn">${esc(x.fail)}</div>` : ''}${x.off && !x.fail ? `<div class="sub">Вживую не придёт: выключено в уведомлениях</div>` : ''}</div></li>`).join('')}</ul>` : `<div class="empty">${icon('send', 24)}Пока ничего</div>`;
 }
 async function sendProbe(kinds, server) {
-  probe = { id: document.getElementById('probe-id')?.value ?? probe.id, server: document.getElementById('probe-server')?.value.trim() || probe.server };
-  const { alerts, kinds: mine } = data.me;
-  try { const r = await call('test_event', { ...probe, ...(server && { server }), kinds }); sent.unshift({ at: Date.now(), text: r.text, off: !alerts || kinds.every(k => !mine.includes(k)) }); }
+  probe = { way: document.getElementById('probe-way')?.value ?? probe.way, id: document.getElementById('probe-id')?.value ?? probe.id, server: document.getElementById('probe-server')?.value.trim() || probe.server };
+  const { kinds: mine } = data.me, { way, ...rest } = probe, live = (way !== 'discord' && data.me.tg && data.me.alerts) || (way !== 'tg' && data.me.discord);
+  try { const r = await call('test_event', { ...rest, ...(server && { server }), kinds, tg: way !== 'discord', discord: way !== 'tg' }); sent.unshift({ at: Date.now(), text: r.text, fail: r.bad, off: !live || kinds.every(k => !mine.includes(k)) }); }
   catch (e) { sent.unshift({ at: Date.now(), text: e.message, bad: true }); sentView(); throw e; }
   sent = sent.slice(0, 20); sentView();
 }
@@ -646,8 +636,7 @@ function settingsView() {
     <p class="dim">Ключ бесплатный: <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>. В поле домена впишите любое имя. Сохранённый ключ сайт больше никому не показывает.</p>
     ${verdict ? `<div class="note"><p>Ключ сохранён. ${verdict}</p></div>` : ''}
     <form class="bar" data-form="steam_key"><label class="grow">${data.hasKey ? 'Новый ключ' : 'Ключ'}<input name="key" type="password" autocomplete="off" spellcheck="false" required></label><button class="main">Сохранить ключ</button>${data.hasKey ? '<button type="button" class="plain" data-act="drop_key">Удалить ключ</button>' : ''}</form>
-    </section><section class="card"><h2>Пароль владельца</h2><p>С ним можно войти без Telegram и менять ключ Steam. После смены выйдут все устройства, где вход был по паролю или через ваш Telegram, кроме этого.</p>
-    <form class="bar" data-form="password"><label class="grow">Новый пароль, не короче 10 символов<input name="password" type="password" minlength="10" autocomplete="new-password" required></label><button>Сменить пароль</button></form></section>` : ''}
+    </section>` : ''}
     <div class="links"><span class="dim">Вы вошли как ${esc(me.name)}</span><button data-act="logout">Выйти</button></div>`);
 }
 
@@ -663,17 +652,13 @@ async function render() {
     catch (e) { if (mine === turn) app.innerHTML = `<div class="login"><h1>Отчёт не открылся</h1><p>${esc(e.message)}</p></div>`; }
     return;
   }
-  if (tab === 'in') { // кнопка «Войти в трекер» в боте
-    history.replaceState(null, '', '#/');
-    try { setToken((await call('tg_open', { open: id })).token); data = null; } catch (e) { toast(e.message); }
-    return void await render();
-  }
-  if (tab !== 'setup' && !token && !tried && hasSpqr() && !store.get('tracker-out')) {
+  if (token && !hasSpqr()) setToken(''); // вышли на сайте SPQR: здесь тоже
+  if (!token && !tried && hasSpqr() && !store.get('tracker-out')) {
     app.innerHTML = '<p class="wait dim">Вхожу через SPQR…</p>';
     try { await enterSpqr(); } catch (e) { loginNote = e.message; }
     if (mine !== turn) return;
   }
-  if (tab === 'setup' || !token) return loginView();
+  if (!token) return loginView();
   try {
     if (!data) { app.innerHTML = '<p class="wait dim">Загрузка…</p>'; await load(); }
     if (!data) return;
@@ -708,12 +693,6 @@ async function refresh() {
   else if (tab === 'events') { try { eventsView(await call('events')); } catch {} }
 }
 const forms = {
-  async setup(f) { setToken((await call('setup', f)).token); data = null; history.replaceState(null, '', '#/'); await render(); },
-  async login(f) { setToken((await call('login', f)).token); data = null; await render(); },
-  async code(f) {
-    const r = await call('tg_code', { key: knock.key, code: f.code });
-    setToken(r.token); data = null; await render();
-  },
   async find(f) { const next = `#/search/${encodeURIComponent(f.q.trim())}`; if (location.hash === next) await render(); else location.hash = next; },
   async save(f) { await call('save', { ...f, id: current.player.id, scope: current.player.where }); await load(); await render(); toast('Сохранено'); },
   async follow_many(f) {
@@ -726,7 +705,6 @@ const forms = {
   },
   async link(f) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: f.person }); await load(); await render(); toast('Готово, история загружена'); },
   async steam_key(f) { await call('steam_key', f); await load(); settingsView(); toast('Ключ сохранён'); },
-  async password(f) { setToken((await call('password', f)).token); settingsView(); toast('Пароль изменён'); },
 };
 const acts = {
   async poll() { await call('poll'); await load(); await render(); },
@@ -739,11 +717,10 @@ const acts = {
     toast(on ? p.mine && p.common ? 'Убран' : 'Убран. История хранится ещё 7 дней' : all ? 'Добавлен в общий список' : 'Добавлен в ваш список');
   },
   async alert(b) {
-    if (!data.me.tg) { location.hash = '#/alerts'; return toast('Сначала подключите Telegram'); }
     const on = !current.player.alert;
     await call('alert', { id: current.player.id, on });
     current.player.alert = on; b.setAttribute('aria-pressed', on);
-    toast(!on ? 'Больше не сообщаю' : data.me.alerts ? 'Напишу вам в Telegram' : 'Отмечен, но отправка в Telegram выключена');
+    toast(!on ? 'Больше не сообщаю' : heard(data.me) ? 'Напишу вам в личку' : 'Отмечен, но отправка выключена: включите её под колокольчиком');
     await load();
   },
   async share_list() {
@@ -751,25 +728,19 @@ const acts = {
     const r = await call('share_list'); await load(); await render();
     toast(r.added ? `Добавлено в общий список: ${r.added}` : 'Все ваши игроки уже в общем списке');
   },
-  async probe(b) { await sendProbe(b.dataset.kinds.split(',')); toast('Отправлено, проверьте Telegram'); },
+  async probe(b) { await sendProbe(b.dataset.kinds.split(',')); toast(sent[0].fail ? 'Дошло не всё, смотрите ниже' : 'Отправлено, проверьте личку'); },
   async probe_story() {
     const from = document.getElementById('probe-server').value.trim() || probe.server, to = data.recent.map(s => s.label).find(x => x && x !== from) || (from === 'Rustoria.co - EU Long' ? 'Rustoria.co - EU East Long' : 'Rustoria.co - EU Long');
     for (const k of ['join', 'move', 'leave']) { if (k !== 'join') await new Promise(f => setTimeout(f, 5000)); await sendProbe([k], k === 'join' ? from : to); }
-    toast('Отправлены все три');
+    toast('Сценарий закончен');
   },
   async scope(b) { scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
-  async knock() {
-    if (knock.sent) return;
-    await call('tg_begin', { start: knock.start, key: knock.key }); knock.sent = true;
-    loginView();
-  },
-  knock_again() { knock = newKnock(); loginView(); },
   async spqr() { await enterSpqr(); await render(); },
   spqr_open() { toast('Войдите на сайте SPQR, трекер откроется сам'); },
   async share() {
     const r = await call('share', { id: current.player?.steam_id || current.steam.id });
     await navigator.clipboard.writeText(`${location.origin}${location.pathname}#/r/${r.token}`);
-    toast('Ссылка на отчёт скопирована. Откроется без пароля и проработает 3 дня');
+    toast('Ссылка на отчёт скопирована. Откроется без входа и проработает 3 дня');
   },
   async unlink() { if (!confirm('Отвязать историю серверов от этого профиля Steam?')) return; await call('unlink', { id: current.player.id }); await load(); await render(); toast('Отвязано'); },
   more() { const m = document.getElementById('more'); m.hidden = !m.hidden; },
@@ -810,20 +781,21 @@ let wide = innerWidth;
 addEventListener('resize', () => { if (Math.abs(innerWidth - wide) > 40) { wide = innerWidth; chartsView(); } });
 async function saveAlerts(box) {
   const all = [...document.querySelectorAll('[data-alert]')], on = k => all.find(x => x.dataset.alert === k).checked;
-  try { await call('alerts', { on: on('on'), kinds: KINDS.map(k => k[0]).filter(on) }); await load(); document.querySelector('.checks').hidden = !data.me.alerts; } catch (e) { box.checked = !box.checked; toast(e.message); }
+  try { await call('alerts', { on: data.me.tg ? on('on') : data.me.alerts, discord: on('discord'), kinds: KINDS.map(k => k[0]).filter(on) }); await load(); document.getElementById('kinds').hidden = !heard(data.me); document.querySelector('.bell').classList.toggle('live', heard(data.me)); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
 // Вошли в соседней вкладке кнопкой из бота: эта тоже открывается
 addEventListener('storage', async e => {
   // Или вошли на сайте SPQR в соседней вкладке
   if (e.key === SPQR_KEY && e.newValue && !token) { try { await enterSpqr(); } catch (err) { loginNote = err.message; } return void render(); }
+  if (e.key === SPQR_KEY && !e.newValue && token) { setToken(''); data = null; return void render(); }
   if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); }
 });
 async function saveBell(box) {
-  try { await call('alert', { id: box.dataset.bell, on: box.checked }); await load(); if (box.checked && !(data.me.tg && data.me.alerts)) toast('Отмечен, но отправка в Telegram выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
+  try { await call('alert', { id: box.dataset.bell, on: box.checked }); await load(); if (box.checked && !heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
 document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
-setInterval(refresh, 60_000);
+setInterval(refresh, 30_000);
 setInterval(syncText, 20_000);
 render();
