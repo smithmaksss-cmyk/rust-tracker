@@ -70,6 +70,7 @@ const ICONS = {
   kills: 'M4 3.5l11.5 11.5M20 3.5L8.5 15M13 17.5l4.5-4.5M11 17.5L6.5 13M15.750 15.250l4 4.250M8.250 15.250l-4 4.250',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
   ext: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9', copy: 'M9 9h11v11H9zM5.5 15H4V4h11v1.5', redo: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', more: 'M5 12h.01M12 12h.01M19 12h.01', down: 'M6 9l6 6 6-6',
+  back: 'M19 12H5M11 6l-6 6 6 6', dev: 'M9 3h6M10 3v6L4.700 18.200A1.900 1.900 0 0 0 6.300 21h11.400a1.900 1.900 0 0 0 1.600-2.800L14 9V3M7.500 15h9',
   bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7zM10 20.5h4', common: 'M4 5h16M4 12h16M4 19h10', send: 'M21 4L3 11l6 2.5L17 7l-6 8 7 5z',
   lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
 };
@@ -83,6 +84,7 @@ let data = null, group = '', kills = null, found = null, shared = false;
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 
 const TABS = [['', 'Игроки', 'players'], ['squads', 'Составы', 'squads'], ['events', 'События', 'events'], ['servers', 'Серверы', 'servers'], ['kills', 'Кто меня убил', 'kills'], ['settings', 'Настройки', 'settings']];
+const tabs = () => (data?.me.owner ? [...TABS, ['dev', 'Тест', 'dev']] : TABS);
 // Полоса под шапкой: заголовок страницы, число и действия
 const band = (title, { count = '', lead = '', side = '' } = {}) => `<div class="band"><div class="band-in"><div class="band-text"><h1>${title}${count === '' ? '' : ` <span class="gold">${count}</span>`}</h1>${lead ? `<div class="lead">${lead}</div>` : ''}</div>${side ? `<div class="links">${side}</div>` : ''}</div></div>`;
 const scopes = () => switcher('scope', [['mine', `Мой${data.mine ? ` · ${data.mine}` : ''}`], ['all', `Общий${data.common ? ` · ${data.common}` : ''}`]], scope);
@@ -93,18 +95,19 @@ function shell(tab, top, html) {
   }
   const on = id => (tab === id ? 'aria-current="page"' : '');
   app.innerHTML = `<header class="top"><div class="top-in">${wordmark()}
-    <nav class="tabs">${TABS.map(([id, text]) => `<a href="#/${id}" ${on(id)}>${text}</a>`).join('')}</nav>
-    <div class="me"><span id="sync"></span><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
+    <nav class="tabs">${tabs().map(([id, text]) => `<a href="#/${id}" ${on(id)}>${text}</a>`).join('')}</nav>
+    <div class="me"><span id="sync"></span><a class="button small home" href="${SPQR}">${icon('back', 18)}<span><span class="long">Вернуться на к</span><span class="short">К</span>лановый сайт</span></a><a class="button icon-btn bell ${data?.me.tg && data.me.alerts ? 'live' : ''}" href="#/alerts" ${on('alerts')} title="Уведомления" aria-label="Уведомления">${icon('bell', 22)}</a><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
     ${top}<main>${html}</main>
-    <div class="dock-wrap"><div class="dock-more" id="more" hidden>${TABS.slice(4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
-      <nav class="dock">${TABS.slice(0, 4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}<button data-act="more" class="${['kills', 'settings'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button></nav></div>`;
+    <div class="dock-wrap"><div class="dock-more" id="more" hidden>${tabs().slice(4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
+      <nav class="dock">${TABS.slice(0, 4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}<button data-act="more" class="${['kills', 'settings', 'dev'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button></nav></div>`;
   syncText();
 }
 function syncText() {
   const el = document.getElementById('sync');
   if (!el || !data) return;
   const old = !data.lastPoll || Date.now() - new Date(data.lastPoll) > STALE;
-  el.textContent = data.problems[0] || (data.lastPoll ? `Проверено ${ago(data.lastPoll)}` : 'Проверок ещё не было');
+  const text = data.problems[0] || (data.lastPoll ? `Проверено ${ago(data.lastPoll)}` : 'Проверок ещё не было');
+  el.textContent = text; document.querySelector('[data-act=poll]').title = `Обновить. ${text}`;
   el.classList.toggle('warn', !!data.problems[0] || old);
 }
 
@@ -592,21 +595,53 @@ async function readLog(file) {
   killsView();
 }
 
-// ---------- Настройки ----------
-const KINDS = [['join', 'Зашёл в Rust'], ['leave', 'Вышел'], ['move', 'Сменил сервер'], ['nick', 'Сменил ник'], ['ban', 'Получил бан']];
+// ---------- Уведомления ----------
+const KINDS = [['join', 'Зашёл в Rust', '🟢'], ['leave', 'Вышел', '⚪️'], ['move', 'Сменил сервер', '🔵'], ['nick', 'Сменил ник', '✏️'], ['ban', 'Получил бан', '⛔️']];
 function telegramHtml(me) {
   if (!me.tg) return `<p>Бот SPQR напишет, когда игрок зайдёт, выйдет или сменит сервер.</p>${me.spqr ? `<p>Привяжите Telegram <a href="${SPQR}#/me" target="_blank">в профиле SPQR</a>. Здесь он появится сам в течение 10 минут.</p>` : `<div>${spqrButton('Подключить аккаунт SPQR')}</div>`}`;
-  return `<label class="check"><input type="checkbox" data-alert="on" ${me.alerts ? 'checked' : ''}> Присылать уведомления</label>
-    <div class="checks" ${me.alerts ? '' : 'hidden'}>${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
-    <p class="dim">О ком писать, выбираете сами: кнопка «Уведомлять» на странице игрока.</p><button data-act="test_alert">Проверить</button>`;
+  return `<label class="check"><input type="checkbox" data-alert="on" ${me.alerts ? 'checked' : ''}> Присылать в Telegram</label>
+    <div class="checks" ${me.alerts ? '' : 'hidden'}>${KINDS.map(([k, t]) => `<label class="check"><input type="checkbox" data-alert="${k}" ${me.kinds.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>`;
 }
+function alertsView() {
+  document.title = 'Уведомления · Трекер Rust';
+  const list = [...data.players].sort((a, b) => b.alert - a.alert || a.nick.localeCompare(b.nick, 'ru'));
+  shell('alerts', band('Уведомления', { side: scopes() }), `<section class="card"><h2>Telegram</h2>${telegramHtml(data.me)}</section>
+    <h2>О ком сообщать</h2>${list.length ? `<div class="list"><ul class="rows">${list.map(p => `<li><label class="row pickrow">${face(p)}<span class="name cut">${esc(p.nick)}</span><input type="checkbox" data-bell="${p.id}" ${p.alert ? 'checked' : ''}></label></li>`).join('')}</ul></div>` : '<div class="note"><p>В этом списке пока никого нет.</p></div>'}`);
+}
+
+// ---------- Тест уведомлений ----------
+let sent = [], probe = { id: '', server: '' };
+function devView() {
+  if (!data.me.owner) return playersView();
+  document.title = 'Тест · Трекер Rust';
+  const servers = [...new Set(data.recent.map(s => s.label).filter(Boolean))].slice(0, 30);
+  probe.server ||= data.recent.at(-1)?.label || 'Rustoria.co - EU Long';
+  shell('dev', band('Тест уведомлений', { lead: '<span class="dim">Приходят только вам, в личку от бота SPQR</span>' }), data.me.tg ? `<section class="card"><div class="fields"><label>Игрок<select id="probe-id"><option value="">Тестовый игрок</option>${data.players.map(p => `<option value="${p.id}" ${String(p.id) === probe.id ? 'selected' : ''}>${esc(p.nick)}</option>`).join('')}</select></label>
+      <label>Сервер<input id="probe-server" value="${esc(probe.server)}" maxlength="100" list="probe-servers" autocomplete="off"><datalist id="probe-servers">${servers.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
+      <h3>Одно событие</h3><div class="links">${KINDS.map(([k, t, m]) => `<button data-act="probe" data-kinds="${k}">${m} ${t}</button>`).join('')}</div>
+      <h3>Как в жизни</h3><div class="links"><button data-act="probe_story">Зашёл → сменил сервер → вышел</button><button data-act="probe" data-kinds="join,nick,ban">Три события в одном сообщении</button></div></section>
+    <section class="card"><h2>Отправлено</h2><div id="sent"></div></section>` : `<section class="card">${telegramHtml(data.me)}</section>`);
+  sentView();
+}
+function sentView() {
+  const box = document.getElementById('sent');
+  if (box) box.innerHTML = sent.length ? `<ul class="sent">${sent.map(x => `<li><span class="num dim">${new Date(x.at).toLocaleTimeString('ru')}</span><div class="${x.bad ? 'warn' : ''}">${esc(x.text).replaceAll('\n', '<br>')}${x.off ? `<div class="sub">Вживую не придёт: выключено в уведомлениях</div>` : ''}</div></li>`).join('')}</ul>` : `<div class="empty">${icon('send', 24)}Пока ничего</div>`;
+}
+async function sendProbe(kinds, server) {
+  probe = { id: document.getElementById('probe-id')?.value ?? probe.id, server: document.getElementById('probe-server')?.value.trim() || probe.server };
+  const { alerts, kinds: mine } = data.me;
+  try { const r = await call('test_event', { ...probe, ...(server && { server }), kinds }); sent.unshift({ at: Date.now(), text: r.text, off: !alerts || kinds.every(k => !mine.includes(k)) }); }
+  catch (e) { sent.unshift({ at: Date.now(), text: e.message, bad: true }); sentView(); throw e; }
+  sent = sent.slice(0, 20); sentView();
+}
+
+// ---------- Настройки ----------
 function settingsView() {
   document.title = 'Настройки · Трекер Rust';
   const verdict = !data.hasKey ? '' : !data.addrTotal ? 'Пока никто из ваших игроков не был в Rust, проверить нечего.'
     : data.addrSeen ? `Steam показал сервер в ${data.addrSeen} из ${data.addrTotal} проверок.` : `Steam ни разу не показал сервер за ${data.addrTotal} ${plural(data.addrTotal, 'проверку', 'проверки', 'проверок')}.`;
   const { me } = data;
-  shell('settings', band('Настройки'), `<section class="card"><h2>Telegram</h2>${telegramHtml(me)}</section>
-    ${me.owner ? `<section class="card"><h2>Ключ Steam</h2>
+  shell('settings', band('Настройки'), `${me.owner ? `<section class="card"><h2>Ключ Steam</h2>
     <p>С ключом трекер спрашивает у Steam, на каком сервере играет человек, и показывает онлайн серверов, часы в Rust, убийства и смерти. Без ключа видно только, что он в Rust.</p>
     <p class="dim">Ключ бесплатный: <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>. В поле домена впишите любое имя. Сохранённый ключ сайт больше никому не показывает.</p>
     ${verdict ? `<div class="note"><p>Ключ сохранён. ${verdict}</p></div>` : ''}
@@ -617,7 +652,7 @@ function settingsView() {
 }
 
 // ---------- Работа страницы ----------
-const views = { '': playersView, squads: squadsView, kills: killsView, settings: settingsView };
+const views = { '': playersView, squads: squadsView, kills: killsView, settings: settingsView, alerts: alertsView, dev: devView };
 let turn = 0;
 async function render() {
   const mine = ++turn, [tab, id] = route();
@@ -704,11 +739,11 @@ const acts = {
     toast(on ? p.mine && p.common ? 'Убран' : 'Убран. История хранится ещё 7 дней' : all ? 'Добавлен в общий список' : 'Добавлен в ваш список');
   },
   async alert(b) {
-    if (!data.me.tg) { location.hash = '#/settings'; return toast('Сначала подключите Telegram'); }
+    if (!data.me.tg) { location.hash = '#/alerts'; return toast('Сначала подключите Telegram'); }
     const on = !current.player.alert;
     await call('alert', { id: current.player.id, on });
     current.player.alert = on; b.setAttribute('aria-pressed', on);
-    toast(!on ? 'Больше не сообщаю' : data.me.alerts ? 'Напишу вам в Telegram' : 'Отмечен, но уведомления выключены в настройках');
+    toast(!on ? 'Больше не сообщаю' : data.me.alerts ? 'Напишу вам в Telegram' : 'Отмечен, но отправка в Telegram выключена');
     await load();
   },
   async share_list() {
@@ -716,7 +751,12 @@ const acts = {
     const r = await call('share_list'); await load(); await render();
     toast(r.added ? `Добавлено в общий список: ${r.added}` : 'Все ваши игроки уже в общем списке');
   },
-  async test_alert() { await call('test_alert'); toast('Отправил, проверьте Telegram'); },
+  async probe(b) { await sendProbe(b.dataset.kinds.split(',')); toast('Отправлено, проверьте Telegram'); },
+  async probe_story() {
+    const from = document.getElementById('probe-server').value.trim() || probe.server, to = data.recent.map(s => s.label).find(x => x && x !== from) || (from === 'Rustoria.co - EU Long' ? 'Rustoria.co - EU East Long' : 'Rustoria.co - EU Long');
+    for (const k of ['join', 'move', 'leave']) { if (k !== 'join') await new Promise(f => setTimeout(f, 5000)); await sendProbe([k], k === 'join' ? from : to); }
+    toast('Отправлены все три');
+  },
   async scope(b) { scope = b.dataset.v; store.set('tracker-list', scope); group = ''; await load(); await render(); },
   async knock() {
     if (knock.sent) return;
@@ -778,7 +818,10 @@ addEventListener('storage', async e => {
   if (e.key === SPQR_KEY && e.newValue && !token) { try { await enterSpqr(); } catch (err) { loginNote = err.message; } return void render(); }
   if (e.key === 'tracker-token' && e.newValue && !token) { setToken(e.newValue); data = null; render(); }
 });
-document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
+async function saveBell(box) {
+  try { await call('alert', { id: box.dataset.bell, on: box.checked }); await load(); if (box.checked && !(data.me.tg && data.me.alerts)) toast('Отмечен, но отправка в Telegram выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
+}
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 60_000);

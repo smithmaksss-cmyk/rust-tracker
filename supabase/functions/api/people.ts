@@ -4,7 +4,7 @@ import type { Happened } from "./events.ts";
 
 const BOT = "https://caevkajdjnblyrrhlvgp.supabase.co/functions/v1/telegram";
 const PAGE = "https://smithmaksss-cmyk.github.io/rust-tracker/";
-const KINDS = ["join", "leave", "move", "nick", "ban"];
+export const KINDS = ["join", "leave", "move", "nick", "ban"];
 export type User = { id: string; tg_id: string | null; discord_id: string | null; name: string; owner: boolean; alerts: boolean; kinds: string[] };
 
 // ---------- Списки ----------
@@ -61,6 +61,7 @@ const LINE: Record<Happened["kind"], (e: Happened) => string> = {
   ban: () => "получил бан",
 };
 const MARK = { join: "🟢", leave: "⚪️", move: "🔵", nick: "✏️", ban: "⛔️" };
+const line = (e: Happened, steamId: string) => `${MARK[e.kind]} <a href="${PAGE}${steamId ? `#/p/${steamId}` : ""}">${html(e.nick)}</a> ${LINE[e.kind](e)}`;
 // Каждому одно сообщение за проверку, даже если событий несколько
 export async function notify(list: Happened[]) {
   if (!list.length) return;
@@ -71,7 +72,7 @@ export async function notify(list: Happened[]) {
   for (const e of list) for (const w of who) {
     if (w.player_id !== e.playerId || !w.kinds.includes(e.kind)) continue;
     const to = String(w.tg_id);
-    mail.set(to, [...mail.get(to) ?? [], `${MARK[e.kind]} <a href="${PAGE}#/p/${w.steam_id}">${html(e.nick)}</a> ${LINE[e.kind](e)}`]);
+    mail.set(to, [...mail.get(to) ?? [], line(e, w.steam_id)]);
   }
   if (mail.size) await deliver([...mail].map(([to, lines]) => ({ to, text: lines.slice(0, 25).join("\n") })));
 }
@@ -162,11 +163,13 @@ export async function setAlerts(u: User, a: Args) {
   await sql`update tracker.users set alerts = ${a.on === true}, kinds = ${kinds} where id = ${u.id}`;
   return {};
 }
-export async function testAlert(u: User) {
+// Вкладка «Тест» у владельца: выдуманные события тем же текстом и тем же путём, что и настоящие, но только ему самому
+export async function testEvents(u: User, list: { kind: Happened["kind"]; nick: string; text: string; steamId: string }[]) {
   if (!u.tg_id) throw new Bad("Сначала привяжите Telegram в профиле SPQR");
+  const text = list.map((e) => line({ ...e, playerId: "", was: "", at: new Date() }, e.steamId)).join("\n");
   let r;
-  try { r = await deliver([{ to: u.tg_id, text: "Проверка: уведомления трекера приходят сюда." }]); } catch (e) { console.error((e as Error).message); throw new Bad("Бот сейчас не отвечает. Попробуйте позже", 502); }
+  try { r = await deliver([{ to: u.tg_id, text }]); } catch (e) { console.error((e as Error).message); throw new Bad("Бот сейчас не отвечает. Попробуйте позже", 502); }
   if (r?.closed?.length) throw new Bad("Бот не может вам написать. Откройте его в Telegram и нажмите «Старт»");
   if (r?.failed?.length) throw new Bad("Telegram не принял сообщение. Попробуйте позже", 502);
-  return {};
+  return { text: text.replace(/<[^>]*>/g, "").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") };
 }

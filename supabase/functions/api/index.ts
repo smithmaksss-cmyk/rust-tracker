@@ -3,7 +3,7 @@ import { type Args, Bad, failed, guard, newToken, num, passHash, random, same, s
 import { record } from "./deep.ts";
 import { findPerson, forget, guessesFor, hasLive, hereNow, link, linkPlayers, liveCheck, personFrom } from "./live.ts";
 import { type Happened, note, presence as presenceEvents } from "./events.ts";
-import { begin, botStart, botStop, byButton, byCode, bySite, checkRoles, fromBot, inList, limits, listOf, notify, seenBy, setAlerts, testAlert, tidy, type User } from "./people.ts";
+import { begin, botStart, botStop, byButton, byCode, bySite, checkRoles, fromBot, inList, KINDS, limits, listOf, notify, seenBy, setAlerts, testEvents, tidy, type User } from "./people.ts";
 import { aliases, banCounts, checkKey, each, fullProfile, pick, presenceOf, resolveSteam, RUST, searchSteam, serversAt, type Steam, steamInfo } from "./steam.ts";
 
 const SITE = "https://smithmaksss-cmyk.github.io";
@@ -268,7 +268,14 @@ const actions: Record<string, (a: Args, u: User) => Promise<unknown>> = {
     return {};
   },
   alerts: (a, u) => setAlerts(u, a),
-  test_alert: (_a, u) => testAlert(u),
+  // Проба уведомлений: id пустой — выдуманный игрок
+  async test_event(a, u) {
+    onlyOwner(u);
+    const kinds = (Array.isArray(a.kinds) ? a.kinds : []).filter((k) => KINDS.includes(k)).slice(0, 5), server = str(a.server, 100);
+    if (!kinds.length) throw new Bad("Выберите событие");
+    const p = a.id ? await one(u, a.id) : null, nick = p?.nick ?? "Тестовый игрок";
+    return await testEvents(u, kinds.map((kind) => ({ kind, nick, steamId: p?.steam_id ?? "", text: kind === "nick" ? `${nick} 2` : kind === "ban" ? "1" : server })));
+  },
   // Список ссылок или SteamID в один состав
   async follow_many(a, u) {
     const grp = str(a.grp, 40), list = [...new Set(str(a.list, 10_000).split(/[\s,;]+/).filter(Boolean))];
