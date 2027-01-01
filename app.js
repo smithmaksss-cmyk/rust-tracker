@@ -67,7 +67,6 @@ const ICONS = {
   players: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.4a3.5 3.5 0 0 1 0 6.2M18 14.4c2.2.8 3.5 2.8 3.5 5.6',
   squads: 'M6 21.5V2.5M6 4h13l-3.5 4.5L19 13H6', events: 'M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3 2',
   servers: 'M4 6c0-1.400 3.600-2.500 8-2.500s8 1.100 8 2.500-3.600 2.500-8 2.500S4 7.400 4 6zM4 6v12c0 1.400 3.600 2.500 8 2.500s8-1.100 8-2.500V6M4 12c0 1.400 3.600 2.500 8 2.500s8-1.100 8-2.500',
-  kills: 'M4 3.5l11.5 11.5M20 3.5L8.5 15M13 17.5l4.5-4.5M11 17.5L6.5 13M15.750 15.250l4 4.250M8.250 15.250l-4 4.250',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
   ext: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-9 9', copy: 'M9 9h11v11H9zM5.5 15H4V4h11v1.5', redo: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', more: 'M5 12h.01M12 12h.01M19 12h.01', down: 'M6 9l6 6 6-6',
   back: 'M19 12H5M11 6l-6 6 6 6', dev: 'M9 3h6M10 3v6L4.700 18.200A1.900 1.900 0 0 0 6.300 21h11.400a1.900 1.900 0 0 0 1.600-2.800L14 9V3M7.500 15h9',
@@ -80,10 +79,10 @@ const inside = (s, from, to) => Math.max(0, Math.min(new Date(s.last), to) - Mat
 
 // ---------- Состояние ----------
 const load = async () => { const d = await call('overview'); if (d.scope === scope) data = d; }; // пока грузили, список могли переключить
-let data = null, group = '', kills = null, found = null, shared = false;
+let data = null, group = '', found = null, shared = false;
 const route = () => location.hash.replace(/^#\/?/, '').split('/');
 
-const TABS = [['', 'Игроки', 'players'], ['squads', 'Команды', 'squads'], ['events', 'События', 'events'], ['servers', 'Серверы', 'servers'], ['kills', 'Кто меня убил', 'kills'], ['settings', 'Настройки', 'settings']];
+const TABS = [['', 'Игроки', 'players'], ['squads', 'Команды', 'squads'], ['events', 'События', 'events'], ['servers', 'Серверы', 'servers'], ['settings', 'Настройки', 'settings']];
 const tabs = () => (data?.me.owner ? [...TABS, ['dev', 'Тест', 'dev']] : TABS);
 // Полоса под шапкой: заголовок страницы, число и действия
 const band = (title, { count = '', lead = '', side = '' } = {}) => `<div class="band"><div class="band-in"><div class="band-text"><h1>${title}${count === '' ? '' : ` <span class="gold">${count}</span>`}</h1>${lead ? `<div class="lead">${lead}</div>` : ''}</div>${side ? `<div class="links">${side}</div>` : ''}</div></div>`;
@@ -93,13 +92,13 @@ function shell(tab, top, html) {
     app.innerHTML = `<header class="top"><div class="top-in">${wordmark('span')}<span class="me dim">Отчёт об игроке</span></div></header>${top}<main>${html}</main>`;
     return;
   }
-  const on = id => (tab === id ? 'aria-current="page"' : '');
+  const on = id => (tab === id ? 'aria-current="page"' : ''), all = tabs(), first = all.length > 5 ? 4 : 5; // на телефоне внизу пять мест
   app.innerHTML = `<header class="top"><div class="top-in">${wordmark()}
     <nav class="tabs">${tabs().map(([id, text]) => `<a href="#/${id}" ${on(id)}>${text}</a>`).join('')}</nav>
     <div class="me"><span id="sync"></span><a class="button small home" href="${SPQR}">${icon('back', 18)}<span><span class="long">Вернуться на к</span><span class="short">К</span>лановый сайт</span></a><a class="button icon-btn bell ${data && heard(data.me) ? 'live' : ''}" href="#/alerts" ${on('alerts')} title="Уведомления" aria-label="Уведомления">${icon('bell', 22)}</a><button class="icon-btn" data-act="poll" title="Обновить" aria-label="Обновить">${icon('redo')}</button></div></div></header>
     ${top}<main>${html}</main>
-    <div class="dock-wrap"><div class="dock-more" id="more" hidden>${tabs().slice(4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
-      <nav class="dock">${TABS.slice(0, 4).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}<button data-act="more" class="${['kills', 'settings', 'dev'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button></nav></div>`;
+    <div class="dock-wrap"><div class="dock-more" id="more" hidden>${all.slice(first).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}${text}</a>`).join('')}</div>
+      <nav class="dock">${all.slice(0, first).map(([id, text, i]) => `<a href="#/${id}" ${on(id)}>${icon(i, 22)}<span>${text}</span></a>`).join('')}${all.length > first ? `<button data-act="more" class="${['settings', 'dev'].includes(tab) ? 'on' : ''}">${icon('more', 22)}<span>Ещё</span></button>` : ''}</nav></div>`;
   syncText();
 }
 function syncText() {
@@ -584,25 +583,6 @@ function serversView(r) {
   setPlaces(app);
 }
 
-// ---------- Кто меня убил ----------
-function killsView() {
-  document.title = 'Кто меня убил · Трекер Rust';
-  const have = new Map(data.players.map(p => [p.steam_id, p]));
-  shell('kills', band('Кто меня убил', { count: kills?.length || '' }), `<section class="card"><p>Rust пишет в свой лог ник и SteamID каждого, кто вас убил. Выберите этот файл, и вы сможете открыть профиль любого убийцы.</p>
-    <p class="dim">Где искать: Steam → Библиотека → правой кнопкой на Rust → Управление → Просмотреть локальные файлы → output_log.txt. Файл читается прямо в браузере и никуда не отправляется. Rust начинает лог заново при каждом запуске игры.</p>
-    <label class="button"><input id="log" type="file" accept=".txt" hidden>Выбрать output_log.txt</label></section>
-    ${kills ? kills.length ? `<section class="card"><table><thead><tr><th>Ник</th><th>Убил вас</th><th></th></tr></thead><tbody>${kills.map(k => `<tr><td>${esc(k.nick)}<div class="sub num">${k.id}</div></td><td class="num">${k.n} ${plural(k.n, 'раз', 'раза', 'раз')}</td><td class="end">${have.has(k.id) ? `<a href="#/p/${k.id}">Профиль</a>` : `<a href="#/p/${k.id}">Профиль</a> <button data-act="add_killer" data-id="${k.id}">Записывать историю</button>`}</td></tr>`).join('')}</tbody></table></section>` : '<div class="note"><p>В этом файле нет смертей от игроков.</p></div>' : ''}`);
-}
-async function readLog(file) {
-  const found = new Map();
-  for (const m of (await file.text()).matchAll(/You died:?[ \t]+(?:[^\r\n]*?\bby[ \t]+)?([^\r\n]+?)[ \t]*[([](7656119\d{10})[)\]]/gi)) {
-    const k = found.get(m[2]) || { id: m[2], n: 0 };
-    k.n++; k.nick = m[1]; found.set(m[2], k);
-  }
-  kills = [...found.values()].sort((a, b) => b.n - a.n);
-  killsView();
-}
-
 // ---------- Уведомления ----------
 const KINDS = [['launch', 'Запустил Rust', '🎮'], ['queue', 'Стоит в очереди', '⏳'], ['join', 'Зашёл на сервер', '🟢'], ['leave', 'Вышел с сервера', '⚪️'], ['move', 'Сменил сервер', '🔵'], ['nick', 'Сменил ник', '✏️'], ['ban', 'Получил бан', '⛔️']];
 const heard = me => (me.tg && me.alerts) || me.discord;
@@ -662,7 +642,7 @@ function settingsView() {
 }
 
 // ---------- Работа страницы ----------
-const views = { '': playersView, squads: squadsView, kills: killsView, settings: settingsView, alerts: alertsView, dev: devView };
+const views = { '': playersView, squads: squadsView, settings: settingsView, alerts: alertsView, dev: devView };
 let turn = 0;
 async function render() {
   const mine = ++turn, [tab, id] = route();
@@ -787,7 +767,6 @@ const acts = {
   async servers_days(b) { serversView(await call('servers', { days: Number(b.dataset.v) })); },
   async guess_again() { document.getElementById('guesses').innerHTML = '<p class="dim">Ищу похожих…</p>'; await loadGuesses(true); },
   async link(b) { toast('Загружаю всю историю…'); await call('link', { id: current.player.id, person: b.dataset.id }); await load(); await render(); toast('Готово, история загружена'); },
-  async add_killer(b) { await call('follow', { id: b.dataset.id, grp: 'Убийцы' }); await load(); killsView(); toast('Добавлен в группу «Убийцы»'); },
   async drop_key() { await call('steam_key', { key: '' }); await load(); settingsView(); },
   async logout() { await call('logout').catch(() => {}); setToken(''); store.set('tracker-out', '1'); data = null; await render(); },
   async retry() { await render(); },
@@ -831,7 +810,7 @@ const offNote = id => data.players.some(p => String(p.id) === String(id) && p.gr
 async function saveBell(box) {
   try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
-document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } if (e.target.id === 'log' && e.target.files[0]) readLog(e.target.files[0]); });
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.id === 'grp') { group = e.target.value; listView(); } });
 addEventListener('hashchange', () => { scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 20_000);
