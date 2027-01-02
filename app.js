@@ -589,7 +589,10 @@ function eventsView(list) {
 }
 
 // ---------- Серверы ----------
-let wanted = { view: 'ours', q: '', country: '', type: '' }, listed = null, shown = null;
+let wanted = { view: 'ours', q: '', country: '', type: '', sort: 'online' }, listed = null, shown = null;
+// Порядок списка. Кто не в сети, всегда внизу
+const SORTS = { online: (a, b) => b.players - a.players, few: (a, b) => a.players - b.players, wipe: (a, b) => new Date(b.wipe || 0) - new Date(a.wipe || 0), ours: () => 0 };
+const premiumTag = s => (s.premium ? '<span class="tag premium" title="Пускают только с премиум-аккаунтом Rust">Премиум</span>' : '');
 const TYPES = { official: 'официальный', community: 'сообщество', modded: 'модовый' };
 const COUNTRIES = ['RU', 'DE', 'GB', 'NL', 'FR', 'FI', 'PL', 'SE', 'UA', 'TR', 'KZ', 'US', 'CA', 'BR', 'AU', 'SG', 'JP', 'KR'];
 const land = c => { try { return c ? new Intl.DisplayNames('ru', { type: 'region' }).of(c) : ''; } catch { return c; } };
@@ -605,16 +608,16 @@ function serversView(r) {
   document.title = 'Серверы · Трекер Rust';
   const top = wanted.view === 'top' || wanted.q, select = (id, label, list, now) => `<select id="${id}" aria-label="${label}">${list.map(([v, t]) => `<option value="${v}" ${v === now ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
   shell('servers', band('Серверы', { side: switcher('servers_view', [['ours', 'Где играют наши'], ['top', 'Популярные']], wanted.q ? '' : wanted.view) }), `<div class="split first"><form class="bar find" data-form="servers_find"><input name="q" type="search" value="${esc(wanted.q)}" placeholder="Название или IP" aria-label="Название или IP сервера" autocomplete="off" required><button class="main">Найти</button></form>
-      <div class="links">${top && r.full ? select('srv-country', 'Страна', [['', 'Все страны'], ...COUNTRIES.map(c => [c, land(c)])], wanted.country) : ''}${r.full ? select('srv-type', 'Тип', [['', 'Все типы'], ['official', 'Официальные'], ['community', 'Сообщество'], ['modded', 'Модовые']], wanted.type) : ''}</div></div>
+      <div class="links">${top && r.full ? select('srv-country', 'Страна', [['', 'Все страны'], ...COUNTRIES.map(c => [c, land(c)])], wanted.country) : ''}${r.full ? select('srv-type', 'Тип', [['', 'Все типы'], ['official', 'Официальные'], ['community', 'Сообщество'], ['modded', 'Модовые']], wanted.type) : ''}${select('srv-sort', 'Порядок', [['online', 'Больше онлайн'], ['few', 'Меньше онлайн'], ['wipe', 'Недавний вайп'], ...(top ? [] : [['ours', 'Где чаще играют наши']])], top && wanted.sort === 'ours' ? wanted.sort = 'online' : wanted.sort)}</div></div>
     ${r.full ? '' : '<div class="note"><p>Подробности сейчас недоступны, показываю то, что знает Steam.</p></div>'}<div id="servers"></div>`);
   serverRows();
 }
 function serverRows() {
-  const box = document.getElementById('servers'), list = listed.list.filter(s => !wanted.type || s.type === wanted.type);
+  const box = document.getElementById('servers'), list = listed.list.filter(s => !wanted.type || s.type === wanted.type).sort((a, b) => (b.status === 'online') - (a.status === 'online') || SORTS[wanted.sort](a, b));
   if (!list.length) return void (box.innerHTML = `<div class="note"><p>${wanted.q ? 'Таких серверов не нашлось.' : wanted.view === 'top' || listed.list.length ? 'По этим условиям серверов нет.' : 'Ваши игроки за месяц нигде не играли. Найдите сервер по названию.'}</p></div>${wanted.q ? '<button data-act="servers_reset">Сбросить поиск</button>' : ''}`);
   box.innerHTML = `<div class="list servers"><div class="axis"><span>Сервер</span><span>Онлайн</span><span>Последний вайп</span><span class="right">Место</span></div><ul class="rows">${list.map(s => {
-    const here = data.players.filter(p => p.state === 'rust' && p.here?.place === s.addr), facts = [land(s.country), TYPES[s.type], s.rate && s.rate !== 1 && `${n1(s.rate)}x`, teamText(s.group), s.pve && 'PvE', s.premium && 'премиум'].filter(Boolean).join(' · ');
-    return `<li><a class="row server" href="#/server/${s.addr}"><div class="cut"><div class="name cut">${esc(s.name)}</div><div class="sub">${esc(facts) || s.addr}</div>${here.length ? `<div class="sub on">${icon('players', 15)} ${esc(here.map(p => p.nick).join(', '))}</div>` : ''}</div>
+    const here = data.players.filter(p => p.state === 'rust' && p.here?.place === s.addr), facts = [land(s.country), TYPES[s.type], s.rate && s.rate !== 1 && `${n1(s.rate)}x`, teamText(s.group), s.pve && 'PvE'].filter(Boolean).join(' · ');
+    return `<li><a class="row server" href="#/server/${s.addr}"><div class="cut"><div class="name cut">${esc(s.name)}${premiumTag(s)}</div><div class="sub">${esc(facts) || s.addr}</div>${here.length ? `<div class="sub on">${icon('players', 15)} ${esc(here.map(p => p.nick).join(', '))}</div>` : ''}</div>
       ${s.status === 'online' ? loadHtml(s) : '<div class="load dim">Не в сети</div>'}<div class="wiped"><span class="lbl dim">Вайп </span>${s.wipe ? ago(s.wipe) : '<span class="dim">неизвестно</span>'}${s.next ? `<div class="sub">следующий ${ahead(s.next)}</div>` : ''}</div><div class="right num">${s.rank ? `#${n0(s.rank)}` : '<span class="dim">–</span>'}</div></a></li>`;
   }).join('')}</ul></div>${listed.list.length === 100 ? '<p class="sub">Показаны первые 100. Остальные найдёт поиск.</p>' : ''}`;
   setPlaces(box);
@@ -640,7 +643,7 @@ function serverView(r) {
   const tech = m ? [['Адрес', `${s.addr}${m.host ? `<br>${esc(m.host)}` : ''}`], ['FPS сервера', m.fps != null && `${n0(m.fps)}${m.fpsAvg ? `, в среднем ${n0(m.fpsAvg)}` : ''}`], ['Работает без перезапуска', m.uptime && span(m.uptime * 1000)], ['Объектов на карте', m.entities && n0(m.entities)], ['Версия игры', esc(m.version)], ['Отслеживается', m.since && `с ${date(m.since)}`]].filter(x => x[1]) : [['Адрес', s.addr]];
   const card = (title, html) => (html ? `<section class="card"><h2>${title}</h2>${html}</section>` : ''), more = (title, html) => (html ? `<details class="card more"><summary>${title}${icon('down')}</summary>${html}</details>` : '');
   const plan = [...(m?.schedule || []).map(w => `<li>${esc(scheduleText(w))}</li>`)].join('');
-  shell('servers', `<div class="band server-band"><div class="band-in"><div class="band-text"><h1>${esc(s.name)}</h1><div class="state">${pillHtml(live ? { kind: 'rust', pill: 'Работает' } : { kind: 'off', pill: 'Не в сети' })}<span class="dim">${[land(s.country), TYPES[s.type]].filter(Boolean).map(esc).join(' · ')}</span></div></div>
+  shell('servers', `<div class="band server-band"><div class="band-in"><div class="band-text"><h1>${esc(s.name)}</h1><div class="state">${pillHtml(live ? { kind: 'rust', pill: 'Работает' } : { kind: 'off', pill: 'Не в сети' })}<span class="dim">${[land(s.country), TYPES[s.type]].filter(Boolean).map(esc).join(' · ')}</span>${premiumTag(s)}</div></div>
       <div class="links acts">${act('a', `href="steam://connect/${s.addr}"`, 'send', 'Зайти')}${act('button', 'data-act="connect"', 'copy', 'Адрес')}${m?.site ? act('a', `href="${esc(m.site)}" ${out}`, 'ext', 'Сайт') : ''}${m?.rustmaps ? act('a', `href="${esc(m.rustmaps)}" ${out}`, 'ext', 'Карта') : ''}</div></div></div>`, `
     ${r.full ? '' : '<div class="note"><p>Подробности сейчас недоступны, показываю то, что знает Steam.</p></div>'}
     <div class="tiles">${tile(live ? `${n0(s.players)}<small>из ${n0(s.max)}</small>` : '–', 'играют сейчас', s.queue ? `в очереди ${n0(s.queue)}` : '')}${tile(s.wipe ? (Date.now() - new Date(s.wipe) < DAY ? 'Сегодня' : `${n0(Math.floor((Date.now() - new Date(s.wipe)) / DAY))}<small>${plural(Math.floor((Date.now() - new Date(s.wipe)) / DAY), 'день', 'дня', 'дней')} назад</small>`) : '–', 'последний вайп', s.wipe ? moment(s.wipe) : '')}${tile(s.next ? `<small class="first">${ahead(s.next)}</small>` : '–', 'следующий вайп', s.next ? moment(s.next) : '')}${tile(s.rank ? `#${n0(s.rank)}` : '–', 'место среди серверов Rust', daily ? `${n0(daily)} разных игроков в день` : '')}</div>
@@ -919,7 +922,7 @@ const offNote = id => data.players.some(p => String(p.id) === String(id) && p.gr
 async function saveBell(box) {
   try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
-document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'srv-sort') { wanted.sort = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
 addEventListener('hashchange', () => { pickMode(false); scrollTo(0, 0); render(); });
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 20_000);

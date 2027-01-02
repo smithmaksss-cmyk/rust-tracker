@@ -189,6 +189,8 @@ a.row:hover .name, .row.player:hover .go { color: var(--gold); }
 .pickable .axis { position: relative; padding-left: 46px; }
 .pickable .axis input { position: absolute; left: 13px; top: 50%; margin-top: -10px; }
 .tag { display: inline-block; margin-left: 9px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--dim); font-size: 13px; font-weight: 500; line-height: 20px; vertical-align: 1px; }
+.tag.premium { border-color: var(--gold); color: var(--gold); white-space: nowrap; }
+.state .tag.premium { margin-left: 0; }
 .picked { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-height: 44px; }
 .picked { position: sticky; bottom: 16px; z-index: 4; padding: 10px 12px 10px 20px; background: var(--raised); border: 1px solid var(--gold); border-radius: 6px; box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
 .axis { display: grid; gap: 20px; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, 1.4fr) 78px; padding: 10px 20px; color: var(--dim); font-size: 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
