@@ -189,11 +189,11 @@ function playerRows(box, list, extra = () => '', pick = false) {
 function searchView(q) {
   document.title = `${q} · Трекер Rust`;
   const row = p => `<li><a class="row hit" href="#/p/${p.id}">${face(p)}<div class="cut"><div class="name cut">${esc(p.nick)}</div>${p.aka ? `<div class="sub cut">также ${esc(p.aka)}</div>` : ''}</div>${stateHtml(stateOf({ ...p, checked: null }, p.here || { label: p.label }))}</a></li>`;
-  const { mine, steam, problem } = found;
+  const { mine, steam, problem, clan } = found;
   shell('', band('Поиск'), `${findForm(q)}
     ${mine.length ? `<h2>Уже в трекере</h2><div class="list"><ul class="rows">${mine.map(row).join('')}</ul></div>` : ''}
     ${steam.length ? `<h2>Найдены в Steam</h2><div class="list"><ul class="rows">${steam.map(row).join('')}</ul></div>` : ''}
-    ${problem ? `<br><p class="warn">${esc(problem)}</p>` : !mine.length && !steam.length ? '<p>Никого с таким ником не нашлось. Попробуйте вставить ссылку на профиль Steam.</p>' : ''}`);
+    ${problem ? `<br><p class="warn">${esc(problem)}</p>` : !mine.length && !steam.length && !clan ? '<p>Никого с таким ником не нашлось. Попробуйте вставить ссылку на профиль Steam.</p>' : ''}${clan ? '<p class="sub">Людей из клана в поиске нет: за ними следят только сенаторы.</p>' : ''}`);
 }
 
 // ---------- Страница игрока ----------
@@ -795,7 +795,7 @@ const forms = {
   async follow_many(f, all) {
     const r = await call('follow_many', { grp: f.grp, list: [...all.getAll('pick'), f.list].join('\n') });
     await load();
-    toast([r.added && `Добавлено: ${r.added}`, r.moved && `Уже были в трекере, собраны в команду: ${r.moved}`, r.bad.length && `Не нашёл в Steam: ${r.bad.join(', ')}`].filter(Boolean).join('. '));
+    toast([r.added && `Добавлено: ${r.added}`, r.moved && `Уже были в трекере, собраны в команду: ${r.moved}`, r.clan && `Из клана: ${r.clan}, за ними следят только сенаторы`, r.bad.length && `Не нашёл в Steam: ${r.bad.join(', ')}`].filter(Boolean).join('. '));
     const next = `#/squad/${encodeURIComponent(f.grp.trim())}`;
     if (!r.added && !r.moved) return;
     if (location.hash === next) await render(); else location.hash = next;

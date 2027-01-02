@@ -2,14 +2,19 @@
 import { type Args, Bad, failed, guard, newToken, same, saveSetting, setting, sha, sql, str } from "./core.ts";
 
 const BOT = "https://caevkajdjnblyrrhlvgp.supabase.co/functions/v1/telegram";
-export type User = { id: string; tg_id: string | null; discord_id: string | null; name: string; owner: boolean; alerts: boolean; discord: boolean; kinds: string[] };
+export type User = { id: string; tg_id: string | null; discord_id: string | null; name: string; owner: boolean; senior: boolean; alerts: boolean; discord: boolean; kinds: string[] };
 
 // ---------- Списки ----------
 // Чей список: null — общий
 export const listOf = (u: User, a: Args) => (a.scope === "all" ? null : u.id);
-export const inList = (list: string | null) => sql`(select * from tracker.lists where user_id is not distinct from ${list}::bigint)`;
+// Своих из клана видят только сенаторы и выше (tracker.may)
+export const inList = (list: string | null, u: User) => sql`(select l.* from tracker.lists l join tracker.players k on k.id = l.player_id where l.user_id is not distinct from ${list}::bigint and tracker.may(${u.id}, k.steam_id))`;
+export const noClan = (u: User | null) => sql`(${!u || u.owner || u.senior}::boolean or not exists (select 1 from tracker.clan_members c where c.steam_id = x.steam_id))`;
+export async function notOurs(u: User, steamId: string) {
+  if (!(await sql`select tracker.may(${u.id}, ${steamId}) as ok`)[0].ok) throw new Bad("Это человек из клана SPQR. За своими следят только сенаторы", 403);
+}
 // Игрок виден человеку, если он в его списке или в общем
-export const seenBy = (u: User) => sql`exists (select 1 from tracker.lists l where l.player_id = p.id and (l.user_id = ${u.id} or l.user_id is null))`;
+export const seenBy = (u: User) => sql`exists (select 1 from tracker.lists l where l.player_id = p.id and (l.user_id = ${u.id} or l.user_id is null)) and tracker.may(${u.id}, p.steam_id)`;
 export const limits = { all: 300, mine: 50 };
 
 // После правки списков: лишние уведомления убираем, а игрока без списков больше не проверяем
@@ -21,7 +26,7 @@ export async function tidy() {
 
 // ---------- Связь с ботом ----------
 // Кого назвал SPQR: в ответе только граждане и выше
-type Who = { discord: string; tg: string | null; nick: string; owner: boolean };
+type Who = { discord: string; tg: string | null; nick: string; owner: boolean; senior: boolean };
 export async function bot(body: Record<string, unknown>) {
   const r = await fetch(BOT, { method: "POST", headers: { "content-type": "application/json", "x-tracker": (await setting("bot_key")) ?? "" }, body: JSON.stringify(body), signal: AbortSignal.timeout(40_000) });
   if (!r.ok) { await r.body?.cancel(); throw new Error(`bot ${r.status}`); }
@@ -37,14 +42,19 @@ export async function checkRoles(now: Date) {
   if (now.getTime() - Date.parse((await setting("roles_at")) ?? "0") < 10 * 60_000) return;
   const ids = (await sql`select discord_id from tracker.users where discord_id is not null`).map((x) => String(x.discord_id));
   if (ids.length) {
-    const r: { ok: Who[] } = await bot({ action: "access", ids });
+    const r: { ok: Who[]; clan?: string[] } = await bot({ action: "access", ids });
     if (!Array.isArray(r?.ok)) throw new Error("bot answer");
-    const fresh = sql`jsonb_to_recordset(${sql.json(r.ok)}) x(discord text, tg bigint, nick text)`;
+    const fresh = sql`jsonb_to_recordset(${sql.json(r.ok)}) x(discord text, tg bigint, nick text, senior boolean)`;
     await sql`update tracker.users set off_since = coalesce(off_since, ${now}) where not owner and discord_id is not null and discord_id <> all(${r.ok.map((x) => x.discord)}::text[])`;
     // Telegram могли привязать заново: сначала снимаем старые, потом ставим новые
     await sql`update tracker.users u set tg_id = null from ${fresh} where u.discord_id = x.discord and u.tg_id is distinct from x.tg`;
-    await sql`update tracker.users u set off_since = null, tg_id = x.tg, name = coalesce(nullif(x.nick, ''), u.name) from ${fresh} where u.discord_id = x.discord`;
+    await sql`update tracker.users u set off_since = null, tg_id = x.tg, senior = coalesce(x.senior, false), name = coalesce(nullif(x.nick, ''), u.name) from ${fresh} where u.discord_id = x.discord`;
     await sql`delete from tracker.users where off_since < now() - interval '30 days' and not owner`;
+    // Пустой список значит сбой: прежний не трогаем
+    if (r.clan?.length) {
+      await sql`insert into tracker.clan_members select unnest(${r.clan}::text[]) on conflict do nothing`;
+      await sql`delete from tracker.clan_members where steam_id <> all(${r.clan}::text[])`;
+    }
     await tidy();
   }
   await saveSetting("roles_at", now.toISOString());
@@ -59,14 +69,14 @@ async function enter(who: Who) {
     await t`select pg_advisory_xact_lock(7304, 1)`;
     const rows = await t`select id from tracker.users where discord_id = ${who.discord} or tg_id = ${who.tg} or (owner and ${who.owner === true}) order by owner desc, id`;
     const nick = str(who.nick, 64);
-    if (!rows.length) return (await t`insert into tracker.users (discord_id, tg_id, name) values (${who.discord}, ${who.tg}, ${nick}) returning id`)[0].id as string;
+    if (!rows.length) return (await t`insert into tracker.users (discord_id, tg_id, name, senior) values (${who.discord}, ${who.tg}, ${nick}, ${who.senior === true}) returning id`)[0].id as string;
     const [me, ...rest] = rows;
     for (const old of rest) {
       for (const table of ["lists", "alerts"]) await t`update tracker.${t(table)} x set user_id = ${me.id} where user_id = ${old.id} and not exists (select 1 from tracker.${t(table)} y where y.user_id = ${me.id} and y.player_id = x.player_id)`;
       for (const table of ["tokens", "sent"]) await t`update tracker.${t(table)} set user_id = ${me.id} where user_id = ${old.id}`;
       await t`delete from tracker.users where id = ${old.id}`;
     }
-    await t`update tracker.users set discord_id = ${who.discord}, tg_id = ${who.tg}, off_since = null, name = ${nick || "Без имени"} where id = ${me.id}`;
+    await t`update tracker.users set discord_id = ${who.discord}, tg_id = ${who.tg}, off_since = null, senior = ${who.senior === true}, name = ${nick || "Без имени"} where id = ${me.id}`;
     return me.id as string;
   });
   return { token: await newToken(id) };

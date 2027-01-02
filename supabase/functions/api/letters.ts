@@ -20,9 +20,9 @@ const asMd = (m: Parts) => [...m.events.map((e) => `${MARK[e.k]} [${md(e.n)}](<$
 const render = (via: string, m: Parts) => (via === "discord" ? asMd(m) : asHtml(m));
 
 const inTeam = sql`l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end`;
-// Кто о ком получает сообщения: отмеченные игроки и все из команд, за которыми человек следит
-const subs = sql`(select a.user_id, a.player_id from tracker.alerts a where exists (select 1 from tracker.lists l where l.player_id = a.player_id and (l.user_id = a.user_id or l.user_id is null))
-      union select w.user_id, l.player_id from tracker.team_watch w join tracker.lists l on ${inTeam})`;
+// Кто о ком получает сообщения: отмеченные игроки и все из команд, за которыми человек следит. О людях клана гражданам не пишем
+const subs = sql`(select q.* from (select a.user_id, a.player_id from tracker.alerts a where exists (select 1 from tracker.lists l where l.player_id = a.player_id and (l.user_id = a.user_id or l.user_id is null))
+      union select w.user_id, l.player_id from tracker.team_watch w join tracker.lists l on ${inTeam}) q join tracker.players k on k.id = q.player_id where tracker.may(q.user_id, k.steam_id))`;
 // Каждому одно сообщение за проверку, даже если событий несколько
 export async function notify(list: Happened[]) {
   if (!list.length) return;
@@ -40,7 +40,7 @@ export async function notify(list: Happened[]) {
   // Кто-то из команды зашёл или вышел: пишем счёт
   const teams = await sql`select w.user_id, w.grp, count(*)::int as total, count(*) filter (where p.mark->>'place' <> '')::int as up, string_agg(p.nick, ', ' order by p.nick) filter (where p.mark->>'place' <> '') as names,
       array_agg(p.id::text) filter (where p.mark->>'place' <> '') as up_ids, array_agg(p.id::text) as ids
-    from tracker.team_watch w join tracker.lists l on ${inTeam} join tracker.players p on p.id = l.player_id where w.user_id in ${sql([...mail.keys()])} group by w.user_id, w.common, w.grp order by w.grp`;
+    from tracker.team_watch w join tracker.lists l on ${inTeam} join tracker.players p on p.id = l.player_id where w.user_id in ${sql([...mail.keys()])} and tracker.may(w.user_id, p.steam_id) group by w.user_id, w.common, w.grp order by w.grp`;
   await deliver([...mail.values()].flatMap(({ to, events }) => {
     const moved = events.filter((e) => e.k === "join" || e.k === "leave").map((e) => e.p);
     return lettersFor(to.id, { events: events.slice(0, 20), teams: teams.filter((t) => t.user_id === to.id && t.ids.some((x: string) => moved.includes(x))).slice(0, 5).map((t) => ({ g: t.grp, on: t.up, of: t.total, names: t.names ?? "", ids: t.up_ids ?? [] })) },

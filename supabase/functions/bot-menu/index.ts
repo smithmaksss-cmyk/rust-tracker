@@ -24,15 +24,15 @@ const hush = (key: string) => {
 type Item = { k: string; name: string; on: boolean };
 // Ключ команды короткий: в кнопку Telegram помещается 64 байта, а название бывает длиннее
 const teamKey = sql`'t' || left(md5(w.common::text || w.grp), 16)`;
-const teams = (id: string) => sql`(select distinct l.user_id is null as common, l.grp from tracker.lists l where l.grp <> '' and (l.user_id = ${id} or l.user_id is null))`;
+const teams = (id: string) => sql`(select distinct l.user_id is null as common, l.grp from tracker.lists l join tracker.players k on k.id = l.player_id where l.grp <> '' and (l.user_id = ${id} or l.user_id is null) and tracker.may(${id}, k.steam_id))`;
 const mates = sql`l.grp = w.grp and l.user_id is not distinct from case when w.common then null else w.user_id end`;
 
-// Все, о ком человек может получать сообщения: сначала команды, потом игроки. Игрок включён и тогда, когда следят за его командой
+// Все, о ком человек может получать сообщения (людей клана видят только сенаторы): сначала команды, потом игроки. Игрок включён и тогда, когда следят за его командой
 async function items(id: string): Promise<Item[]> {
   const t = await sql<Item[]>`select ${teamKey} as k, w.grp as name, exists (select 1 from tracker.team_watch x where x.user_id = ${id} and x.common = w.common and x.grp = w.grp) as on from ${teams(id)} w`;
   const p = await sql<Item[]>`select 'p' || p.id as k, p.nick as name, exists (select 1 from tracker.alerts a where a.user_id = ${id} and a.player_id = p.id)
       or exists (select 1 from tracker.team_watch w join tracker.lists l on ${mates} where w.user_id = ${id} and l.player_id = p.id) as on
-    from tracker.players p where exists (select 1 from tracker.lists l where l.player_id = p.id and (l.user_id = ${id} or l.user_id is null))`;
+    from tracker.players p where exists (select 1 from tracker.lists l where l.player_id = p.id and (l.user_id = ${id} or l.user_id is null)) and tracker.may(${id}, p.steam_id)`;
   const order = (a: Item, b: Item) => a.name.localeCompare(b.name, "ru") || (a.k < b.k ? -1 : 1);
   return [...[...t].sort(order), ...[...p].sort(order)];
 }
@@ -48,7 +48,7 @@ async function turn(id: string, k: string, on: boolean): Promise<string> {
   }
   const player = k.slice(1);
   if (on) {
-    await sql`insert into tracker.alerts (user_id, player_id) select ${id}, ${player}::bigint where exists (select 1 from tracker.lists where player_id = ${player}::bigint and (user_id = ${id} or user_id is null)) on conflict do nothing`;
+    await sql`insert into tracker.alerts (user_id, player_id) select ${id}, ${player}::bigint where exists (select 1 from tracker.lists where player_id = ${player}::bigint and (user_id = ${id} or user_id is null)) and tracker.may(${id}, (select steam_id from tracker.players where id = ${player}::bigint)) on conflict do nothing`;
     return "";
   }
   // За игроком следят вместе с командой: команду снимаем, остальных из неё отмечаем по одному
