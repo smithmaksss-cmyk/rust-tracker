@@ -1,5 +1,5 @@
 'use strict';
-const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', SPQR = '/SPQR/', SPQR_KEY = 'sb-caevkajdjnblyrrhlvgp-auth-token';
+const API = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/api', USAGE = 'https://rlhlyzhqyvzfaqqrbokh.supabase.co/functions/v1/usage', SPQR = '/SPQR/', SPQR_KEY = 'sb-caevkajdjnblyrrhlvgp-auth-token';
 const HOUR = 3_600_000, DAY = 24 * HOUR, STALE = 10 * 60_000;
 const app = document.getElementById('app');
 
@@ -24,7 +24,38 @@ async function call(action, args = {}) {
   } catch { throw new Error('Нет связи с сервером трекера'); }
   if (r.status === 401 && token && action !== 'shared') { setToken(''); data = null; render(); toast(body.error); }
   if (!r.ok) throw new Error(body.error || 'Ошибка сервера');
+  const act = DONE[action];
+  if (act && !(action === 'share_team' && !args.sure)) mark('action', act);
   return body;
+}
+
+// ---------- Статистика ----------
+// Какие разделы открывают и что нажимают. Смотрят её на сайте SPQR, «Статистика → Трекер». Кого искали и открывали, не отправляем
+const DONE = { follow: 'add', unfollow: 'drop', follow_many: 'team', rename_team: 'crew', leave_squad: 'crew', share_list: 'common', share_team: 'common', alert: 'bell', watch_team: 'watch', alerts: 'ways', save: 'note', link: 'link', unlink: 'link', share: 'report', poll: 'poll', server_people: 'people', server_online: 'online' };
+const PRESSED = { period: 'chart', lane: 'chart', all_servers: 'chart', connect: 'connect' };
+let marks = [], marksTimer, markedDay = '', lastPage = '';
+function mark(type, name) {
+  if (!data || data.me.owner || shared) return;
+  const day = new Date().toDateString();
+  if (markedDay !== day) { markedDay = day; mark('visit', matchMedia('(max-width: 760px)').matches ? 'phone' : 'desk'); }
+  marks.push({ value: { id: crypto.randomUUID(), v: 1, type, name, at: new Date().toISOString() } });
+  if (marks.length >= 100) sendMarks(); else marksTimer ||= setTimeout(sendMarks, 60_000);
+}
+async function sendMarks() {
+  clearTimeout(marksTimer); marksTimer = null;
+  const records = marks.splice(0, 100);
+  if (!token || !records.length) return;
+  try { // keepalive: запрос дойдёт, даже если вкладку закрыли
+    const r = await fetch(USAGE, { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-token': token }, body: JSON.stringify({ records }) });
+    if (r.status >= 500) throw 0;
+  } catch { marks = [...records, ...marks].slice(0, 300); marksTimer ||= setTimeout(sendMarks, 60_000); }
+}
+// Страница считается один раз, пока с неё не ушли или не переключили список
+function markPage(tab) {
+  const name = { '': 'players', p: 'player' }[tab] ?? tab, sub = name === 'servers' ? wanted.view === 'top' ? 'top' : 'main' : ['players', 'squads', 'squad', 'events', 'alerts'].includes(name) && scope === 'all' ? 'all' : 'main';
+  const now = `${location.hash} ${sub}`;
+  if (now === lastPage || !['players', 'player', 'squads', 'squad', 'search', 'events', 'servers', 'server', 'alerts', 'settings'].includes(name)) return;
+  lastPage = now; mark('page_view', `${name}/${sub}`);
 }
 const plural = (n, a, b, c) => { const d = n % 100, e = n % 10; return d > 10 && d < 20 ? c : e === 1 ? a : e > 1 && e < 5 ? b : c; };
 function span(ms) {
@@ -765,12 +796,14 @@ async function render() {
       const r = await call('search', { q });
       if (mine !== turn) return;
       if (r.open) {
+        markPage(tab);
         if (!data.players.some(p => p.steam_id === r.open)) { await call('follow', { id: r.open }); await load(); toast(`Добавляю в ${scope === 'all' ? 'общий' : 'мой'} список и собираю историю`); }
         return void location.replace(`#/p/${r.open}`);
       }
       found = r; searchView(q);
     }
     else if (mine === turn) (views[tab] || playersView)();
+    if (mine === turn) markPage(tab);
   } catch (e) {
     if (mine !== turn || !token) return;
     if (data) shell('', band('Не получилось открыть'), `<p>${esc(e.message)}</p>`);
@@ -790,7 +823,7 @@ async function refresh() {
 }
 const forms = {
   async find(f) { const next = `#/search/${encodeURIComponent(f.q.trim())}`; if (location.hash === next) await render(); else location.hash = next; },
-  async servers_find(f) { wanted = { ...wanted, q: f.q.trim() }; await render(); },
+  async servers_find(f) { mark('action', 'seek'); wanted = { ...wanted, q: f.q.trim() }; await render(); },
   async save(f) { await call('save', { ...f, id: current.player.id, scope: current.player.where }); await load(); await render(); toast('Сохранено'); },
   async follow_many(f, all) {
     const r = await call('follow_many', { grp: f.grp, list: [...all.getAll('pick'), f.list].join('\n') });
@@ -889,7 +922,9 @@ async function guarded(button, fn) {
   try { await fn(); } catch (e) { toast(e.message); } finally { if (button) button.disabled = false; }
 }
 document.addEventListener('submit', e => { e.preventDefault(); const f = e.target; guarded(f.querySelector('button.main, button:not([type])'), () => { const all = new FormData(f); return forms[f.dataset.form](Object.fromEntries(all), all); }); });
-document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) guarded(b, () => acts[b.dataset.act](b)); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) { if (PRESSED[b.dataset.act]) mark('action', PRESSED[b.dataset.act]); guarded(b, () => acts[b.dataset.act](b)); }
+  const to = e.target.closest('a[href]')?.href || '', out = to.startsWith('https://steamcommunity.com/') ? 'steam' : to.startsWith('https://www.battlemetrics.com/') ? 'bm' : e.target.closest('a.home') ? 'back' : '';
+  if (out) mark('action', out); });
 // Подсказка на полосах графика: наведение или касание
 const tip = document.getElementById('tip');
 function showTip(e) {
@@ -922,9 +957,9 @@ const offNote = id => data.players.some(p => String(p.id) === String(id) && p.gr
 async function saveBell(box) {
   try { await (box.dataset.watch ? call('watch_team', { name: box.dataset.watch, on: box.checked }) : call('alert', { id: box.dataset.bell, on: box.checked })); await load(); if (!box.checked) toast(box.dataset.watch ? TEAM_OFF : offNote(box.dataset.bell)); else if (!heard(data.me)) toast('Отмечен, но отправка выключена'); } catch (e) { box.checked = !box.checked; toast(e.message); }
 }
-document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'srv-sort') { wanted.sort = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
+document.addEventListener('change', e => { if (e.target.dataset.alert) saveAlerts(e.target); if (e.target.dataset.bell || e.target.dataset.watch) saveBell(e.target); if (e.target.dataset.pick === 'all') acts[e.target.checked ? 'pick_all' : 'pick_none'](); else if (e.target.dataset.pick) { picked[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); pickBar(); } if (['srv-country', 'srv-type', 'srv-sort'].includes(e.target.id)) mark('action', 'filter'); if (e.target.id === 'srv-country') { wanted.country = e.target.value; if (wanted.view !== 'top' && !wanted.q) wanted.view = 'top'; render(); } if (e.target.id === 'srv-type') { wanted.type = e.target.value; serverRows(); } if (e.target.id === 'srv-sort') { wanted.sort = e.target.value; serverRows(); } if (e.target.id === 'grp') { group = e.target.value; listView(); } });
 addEventListener('hashchange', () => { pickMode(false); scrollTo(0, 0); render(); });
-document.addEventListener('visibilitychange', refresh);
+document.addEventListener('visibilitychange', () => { if (document.hidden) sendMarks(); else refresh(); });
 setInterval(refresh, 20_000);
 setInterval(syncText, 20_000);
 render();
